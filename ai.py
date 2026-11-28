@@ -3946,6 +3946,7 @@ def _http_chat_stream(base_url, api_key, model, messages, tools, reasoning_effor
         "model": model,
         "messages": clean_messages,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
     if tools:
         payload["tools"] = tools
@@ -3969,6 +3970,11 @@ def _http_chat_stream(base_url, api_key, model, messages, tools, reasoning_effor
         return _urlopen_interruptible(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         err_body = _read_http_error_body(e)
+        if "stream_options" in err_body:
+            payload.pop("stream_options", None)
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            return _urlopen_interruptible(req, timeout=timeout)
         if "reasoning_effort" in err_body:
             if "Unrecognized request argument" in err_body:
                 payload.pop("reasoning_effort", None)
@@ -3978,6 +3984,24 @@ def _http_chat_stream(base_url, api_key, model, messages, tools, reasoning_effor
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             return _urlopen_interruptible(req, timeout=timeout)
         raise
+
+
+def _normalize_usage(raw_usage: dict) -> dict | None:
+    """Normalize provider token usage fields into a consistent dictionary."""
+    if not isinstance(raw_usage, dict) or not raw_usage:
+        return None
+    usage = dict(raw_usage)
+    if "prompt_tokens" not in usage and "input_tokens" in usage:
+        usage["prompt_tokens"] = usage["input_tokens"]
+    if "completion_tokens" not in usage and "output_tokens" in usage:
+        usage["completion_tokens"] = usage["output_tokens"]
+    if (
+        "total_tokens" not in usage
+        and isinstance(usage.get("prompt_tokens"), int)
+        and isinstance(usage.get("completion_tokens"), int)
+    ):
+        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+    return usage
 
 
 AGENTS_TOOLS_DEFINITION = [
@@ -4275,7 +4299,21 @@ def _chat_turn_header(role: str, provider_info: dict = None) -> str:
         raise ValueError("role must be user, assistant, or subagent")
 
 
-def _chat_turn_bottom(timestamp: str = None) -> str:
+def _format_token_usage(usage: dict = None) -> str:
+    """Format normalized token usage as '↑11.8k ↓0.6k (12.4k)'."""
+    if not isinstance(usage, dict):
+        return ""
+    p = usage.get("prompt_tokens")
+    c = usage.get("completion_tokens")
+    t = usage.get("total_tokens")
+    if not isinstance(p, int) or not isinstance(c, int):
+        return ""
+    if not isinstance(t, int):
+        t = p + c
+    return f"↑{p / 1000:.1f}k ↓{c / 1000:.1f}k ({t / 1000:.1f}k)"
+
+
+def _chat_turn_bottom(timestamp: str = None, usage: dict = None) -> str:
     try:
         from wcwidth import wcswidth
     except ImportError:
@@ -4287,18 +4325,20 @@ def _chat_turn_bottom(timestamp: str = None) -> str:
 
     width = _chat_turn_width()
     prefix = "╰"
-    suffix = f" {timestamp} ──╯"
+    usage_str = _format_token_usage(usage)
+    meta = f"{usage_str} · {timestamp}" if usage_str else timestamp
+    suffix = f" {meta} ──╯"
     dashes = max(1, width - wcswidth(prefix) - wcswidth(suffix))
     return prefix + "─" * dashes + suffix
 
 
-def format_boxed_turn(role: str, text: str, *, timestamp: str = None, provider_info: dict = None) -> str:
+def format_boxed_turn(role: str, text: str, *, timestamp: str = None, provider_info: dict = None, usage: dict = None) -> str:
     """Format a chat turn with styled header, 2-space indented body, and bottom border."""
     lines = [_chat_turn_header(role, provider_info)]
     normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
     for line in normalized.split("\n"):
         lines.append(f"  {line}")
-    lines.append(_chat_turn_bottom(timestamp))
+    lines.append(_chat_turn_bottom(timestamp, usage=usage))
     return "\n".join(lines)
 
 
@@ -4321,6 +4361,7 @@ class ChatBoxStreamer:
         self.role = role
         self.box_open = False
         self.line_start = True
+        self.last_usage = None
         if self.stream_response and hasattr(sys.stdout, "reconfigure"):
             try:
                 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -4339,6 +4380,7 @@ class ChatBoxStreamer:
             sys.stdout.write("\n" + _chat_turn_header(self.role, self.provider_info) + "\n")
             self.box_open = True
             self.line_start = True
+            self.last_usage = None
 
         for part in chunk.splitlines(keepends=True):
             if self.line_start:
@@ -4347,15 +4389,18 @@ class ChatBoxStreamer:
             self.line_start = part.endswith("\n") or part.endswith("\r")
         sys.stdout.flush()
 
-    def close_box(self) -> None:
+    def close_box(self, usage: dict = None) -> None:
         if not self.stream_response or not self.box_open:
             return
         if not self.line_start:
             sys.stdout.write("\n")
-        sys.stdout.write(_chat_turn_bottom() + "\n")
+        effective_usage = usage if usage is not None else self.last_usage
+        sys.stdout.write(_chat_turn_bottom(usage=effective_usage) + "\n")
         sys.stdout.flush()
         self.box_open = False
         self.line_start = True
+        self.last_usage = None
+        self.last_usage = None
 
 
 def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new=False, image_url=None, isolated_session=False, options=None):
@@ -5250,6 +5295,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
 
             _log_event(vm, "sse_stream_opened", turn_id=turn_id)
             first_chunk_logged = False
+            stream_usage = None
             try:
                 with response:
                     for raw_line in _iter_response_lines(response):
@@ -5269,6 +5315,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             first_chunk_logged = True
 
                         choices = chunk.get("choices", [])
+                        raw_usage = chunk.get("usage")
+                        if not raw_usage and choices and isinstance(choices[0], dict):
+                            raw_usage = choices[0].get("usage")
+                        if isinstance(raw_usage, dict) and raw_usage:
+                            stream_usage = _normalize_usage(raw_usage)
+
                         if not choices:
                             continue
                         delta = choices[0].get("delta", {})
@@ -5296,7 +5348,13 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                                     tool_calls_map[idx]["name"] += fn["name"]
                                 if fn.get("arguments"):
                                     tool_calls_map[idx]["arguments"] += fn["arguments"]
-                _log_event(vm, "sse_stream_completed", turn_id=turn_id)
+                streamer.last_usage = stream_usage
+                _log_event(
+                    vm,
+                    "sse_stream_completed",
+                    turn_id=turn_id,
+                    payload={"usage": stream_usage} if stream_usage else None,
+                )
             except Exception as e:
                 _log_event(vm, "sse_stream_failed", turn_id=turn_id, error=e)
                 _log_subagent_end(failed_error=e)
