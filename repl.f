@@ -305,37 +305,35 @@ code ?cli
     args = list(vm.host.get("argv", []))
 
     def _print_cli_help(file=None):
-        print("""Usage: f [-h] [-i] [-id <session-id>] [-a, --aside] [-l, --load <path>]... [-e <Forth tokens...> | -c <prompt tokens...>]
+        print("""Usage: f [-h] [-i] [-l, --load <path>]... [-e <Forth tokens...>]
 
 Run peforth Forth source or start the interactive REPL.
 
 Options:
   -h, --help         Show this help message and exit
-  -i, --interactive  Enter the REPL after executing source or completing chat
-  -id <session-id>   Continue the conversation in this session
-  -a, --aside        Borrow session context read-only for -c or -e without modifying it
-  -l, --load <path>  Include a Forth source file (may be repeated; before -e or -c)
+  -i, --interactive  Enter the REPL after executing source
+  -l, --load <path>  Include a Forth source file (may be repeated; before -e)
   -e <tokens...>     Execute all remaining command-line tokens as one TIB,
                      joined with one space between tokens
-                     Example: f -e run-monitor
-  -c <tokens...>     Submit all remaining command-line tokens as an AI prompt
+                     Examples:
+                       f -e run-monitor
+                       f -e ai: Tell me a joke.
+                       f -e ai-use local_... aside: Why is that funny?
 
-Each -c run writes SESSION_ID=<session-id> to stderr after completion
-(or ASIDE_FROM / DIAG_SESSION_ID when -a/--aside is used).
+When -e runs an AI turn, stderr prints SESSION_ID=<id> for mainstream turns
+(local_<id> or remote sess_<id>), or ASIDE_FROM=<id> (when borrowed from a
+session) and ASIDE_ID=aside_<id> for aside turns.
 
-With no source argument, the REPL starts. Loaded files run in order before -e
-or -c. Put -i before -e or -c when you want to continue interactively; all
-tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
+With no source argument, the REPL starts. Loaded files run in order before -e.
+Put -i before -e when you want to continue interactively; all tokens after -e
+belong to that Forth input.""", file=file)
 
     if not args:
         yield from vm.call(vm.tick("repl"))
         return
 
     interactive = False
-    aside = False
     source = None
-    chat_prompt = None
-    session_id = None
     load_files = []
     index = 0
 
@@ -347,22 +345,6 @@ tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
         if arg in ("-i", "--interactive"):
             interactive = True
             index += 1
-            continue
-        if arg in ("-a", "--aside"):
-            aside = True
-            index += 1
-            continue
-        if arg == "-id":
-            if session_id is not None:
-                print("Error: -id may be specified only once.", file=sys.stderr)
-                _print_cli_help(sys.stderr)
-                sys.exit(2)
-            if index + 1 >= len(args) or not args[index + 1] or args[index + 1].startswith("-"):
-                print("Error: -id requires a session ID before -c.", file=sys.stderr)
-                _print_cli_help(sys.stderr)
-                sys.exit(2)
-            session_id = args[index + 1]
-            index += 2
             continue
         if arg in ("-l", "--load"):
             if index + 1 >= len(args) or not args[index + 1] or args[index + 1].startswith("-"):
@@ -380,14 +362,6 @@ tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
                 sys.exit(2)
             index = len(args)
             break
-        if arg in ("-c", "--chat"):
-            chat_prompt = " ".join(args[index + 1:])
-            if not chat_prompt:
-                print("Error: -c requires an AI prompt.", file=sys.stderr)
-                _print_cli_help(sys.stderr)
-                sys.exit(2)
-            index = len(args)
-            break
         if arg.startswith("-"):
             print(f"Unknown option: {arg}", file=sys.stderr)
             _print_cli_help(sys.stderr)
@@ -396,15 +370,8 @@ tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
         _print_cli_help(sys.stderr)
         sys.exit(2)
 
-    if session_id is not None and chat_prompt is None and source is None:
-        print("Error: -id applies only to -c/--chat or -e/--execute.", file=sys.stderr)
-        _print_cli_help(sys.stderr)
-        sys.exit(2)
-
-    if aside and chat_prompt is None and source is None:
-        print("Error: -a/--aside applies only to -c/--chat or -e/--execute.", file=sys.stderr)
-        _print_cli_help(sys.stderr)
-        sys.exit(2)
+    vm.host.pop("ai_last_turn_session_id", None)
+    vm.host.pop("ai_last_aside_from", None)
 
     for path in load_files:
         if not os.path.isfile(path):
@@ -418,62 +385,21 @@ tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
             print(f"Error loading {path}: {err}", file=sys.stderr)
             sys.exit(1)
 
-    aside_source_id = None
-    if chat_prompt is not None or source is not None:
-        if session_id is not None:
-            if session_id.startswith("local_"):
-                import ai
-                try:
-                    sid, messages, _desc = ai.recall_local_session_messages(session_id, vm=vm)
-                    vm.host["ai_local_session_id"] = sid
-                    vm.host["ai_messages"] = messages
-                    aside_source_id = sid
-                except Exception as err:
-                    print(f"Error: {err}", file=sys.stderr)
-                    sys.exit(1)
-            else:
-                vm.host["ai_active_session_id"] = session_id
-                aside_source_id = session_id
-        if aside:
-            opts = vm.host.setdefault("ai_pending_turn_options", {})
-            opts["aside"] = True
-            if aside_source_id:
-                opts["aside_from"] = aside_source_id
-
-    if chat_prompt is not None:
-        try:
-            vm.push(chat_prompt)
-            vm.push(True)
-            yield from vm.call(vm.tick("(ai)"))
-        except Exception as err:
-            print(f"Error: {err}", file=sys.stderr)
-            sys.exit(1)
-        if aside:
-            if aside_source_id:
-                print(f"ASIDE_FROM={aside_source_id}", file=sys.stderr)
-            diag_sid = vm.host.get("ai_last_diag_session_id")
-            if diag_sid:
-                print(f"DIAG_SESSION_ID={diag_sid}", file=sys.stderr)
-        else:
-            active_session = vm.host.get("ai_active_session_id") or vm.host.get("ai_local_session_id")
-            if active_session:
-                print(f"SESSION_ID={active_session}", file=sys.stderr)
-        if interactive:
-            yield from vm.call(vm.tick("repl"))
-        return
-
     if source is not None:
         try:
             yield from vm.evaluate(source)
         except Exception as err:
             print(f"Error: {err}", file=sys.stderr)
             sys.exit(1)
-        if aside:
-            if aside_source_id:
-                print(f"ASIDE_FROM={aside_source_id}", file=sys.stderr)
-            diag_sid = vm.host.get("ai_last_diag_session_id")
-            if diag_sid:
-                print(f"DIAG_SESSION_ID={diag_sid}", file=sys.stderr)
+        last_sid = vm.host.get("ai_last_turn_session_id")
+        if last_sid:
+            if last_sid.startswith("aside_"):
+                aside_from = vm.host.get("ai_last_aside_from")
+                if aside_from:
+                    print(f"ASIDE_FROM={aside_from}", file=sys.stderr)
+                print(f"ASIDE_ID={last_sid}", file=sys.stderr)
+            elif not last_sid.startswith("subagent_"):
+                print(f"SESSION_ID={last_sid}", file=sys.stderr)
         if interactive:
             yield from vm.call(vm.tick("repl"))
         return
@@ -482,6 +408,6 @@ tokens after -e or -c belong to that Forth input or AI prompt.""", file=file)
         yield from vm.call(vm.tick("repl"))
     end-code
     // ( -- ) Dispatch command-line arguments or start interactive REPL.
-    /// Parses vm.host['argv'] for -h, -i, -l, -e, -c, and starts REPL if requested.
+    /// Parses vm.host['argv'] for -h, -i, -l, -e, and starts REPL if requested.
     last :: safe=True
 

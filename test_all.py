@@ -1894,15 +1894,31 @@ class TestCLISmoke(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertIn("Usage: f", proc.stdout)
         self.assertIn("-h, --help", proc.stdout)
+        self.assertIn("-i, --interactive", proc.stdout)
         self.assertIn("-l, --load", proc.stdout)
         self.assertIn("-e <tokens...>", proc.stdout)
+        self.assertNotIn("-c <tokens...>", proc.stdout)
+        self.assertNotIn("-id <session-id>", proc.stdout)
+        self.assertNotIn("--aside", proc.stdout)
+        self.assertIn("ASIDE_ID=aside_", proc.stdout)
         self.assertIn("run-monitor", proc.stdout)
+
+        for removed_flag in ("-c", "-id", "-a", "--aside"):
+            bad = subprocess.run(
+                [sys.executable, str(HERE / "main.py"), removed_flag],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(bad.returncode, 2, f"Removed flag {removed_flag} must exit 2")
+            self.assertIn("Unknown option", bad.stderr)
 
     def test_cli_execute_option(self):
         cmd = [sys.executable, str(HERE / "main.py"), "-e", "10", "20", "+", ".", "cr"]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 0, f"Error: {proc.stderr}")
         self.assertIn("30", proc.stdout)
+        self.assertEqual(proc.stderr.strip(), "")
 
     def test_cli_load_files_in_order(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2604,33 +2620,42 @@ class TestSessionStoreAndSync(unittest.TestCase):
 
         # 4. ai-use switches to remote session and clears ai_messages (no 50-message preload)
         vm.host["ai_messages"] = [{"role": "user", "content": "leftover"}]
+        out_remote_use = io.StringIO()
         with patch.object(ai, "_list_remote_sessions", return_value=[{"id": "sess_other_888"}]), \
              patch.object(ai, "_api_get", return_value={"id": "sess_other_888"}), \
              patch.object(ai, "_session_title", return_value="Other Session"), \
-             contextlib.redirect_stdout(io.StringIO()):
+             contextlib.redirect_stdout(out_remote_use):
             vm.dictate('ai-use sess_other_888')
         self.assertEqual(vm.host.get("ai_active_session_id"), "sess_other_888")
         self.assertNotIn("ai_messages", vm.host)
+        self.assertIn("Using session", out_remote_use.getvalue())
 
-        # 4b. (ai-use) works from data stack
+        # 4b. (ai-use) works silently from data stack
         vm.host["ai_messages"] = [{"role": "user", "content": "leftover2"}]
+        out_remote_silent = io.StringIO()
         with patch.object(ai, "_list_remote_sessions", return_value=[{"id": "sess_other_888"}]), \
              patch.object(ai, "_api_get", return_value={"id": "sess_other_888"}), \
              patch.object(ai, "_session_title", return_value="Other Session"), \
-             contextlib.redirect_stdout(io.StringIO()):
+             contextlib.redirect_stdout(out_remote_silent):
             vm.dictate('s" sess_other_888" (ai-use)')
         self.assertEqual(vm.host.get("ai_active_session_id"), "sess_other_888")
         self.assertNotIn("ai_messages", vm.host)
+        self.assertEqual(out_remote_silent.getvalue(), "")
 
-        # 4c. ai-use and (ai-use) with snapshot number
+        # 4c. ai-use prints confirmation and (ai-use) is silent with snapshot number
+        out_num_use = io.StringIO()
+        out_num_silent = io.StringIO()
         with patch.object(ai, "_api_get", return_value={"id": "sess_other_888"}), \
-             patch.object(ai, "_session_title", return_value="Other Session"), \
-             contextlib.redirect_stdout(io.StringIO()):
+             patch.object(ai, "_session_title", return_value="Other Session"):
             vm.host["ai_session_rows"] = [{"id": "sess_other_888"}]
-            vm.dictate("ai-use 1")
+            with contextlib.redirect_stdout(out_num_use):
+                vm.dictate("ai-use 1")
             self.assertEqual(vm.host.get("ai_active_session_id"), "sess_other_888")
-            vm.dictate("1 (ai-use)")
+            self.assertIn("Using session 1", out_num_use.getvalue())
+            with contextlib.redirect_stdout(out_num_silent):
+                vm.dictate("1 (ai-use)")
             self.assertEqual(vm.host.get("ai_active_session_id"), "sess_other_888")
+            self.assertEqual(out_num_silent.getvalue(), "")
 
     def test_ai_turn_stateful_subsequent_turn_posts_event_before_opening_stream(self):
         """Verify that in subsequent turns of a stateful session (create_new=False),
@@ -3472,7 +3497,17 @@ class TestLocalSessionRecall(unittest.TestCase):
                     if diag_log is not None:
                         diag_log.close()
 
+                # (ai-use) recalls silently for scripts/batch, while ai-use prints confirmation
+                vm.dictate("ai-new")
+                out_use_silent = io.StringIO()
+                with contextlib.redirect_stdout(out_use_silent):
+                    vm.dictate('s" local_aaaabbbbcccc1111" (ai-use)')
+                self.assertEqual(out_use_silent.getvalue(), "")
+                self.assertNotIn("ai_active_session_id", vm.host)
+                self.assertEqual(vm.host.get("ai_local_session_id"), "local_aaaabbbbcccc1111")
+
                 # Resume via ai-use with local_* ID (clears stateful session & loads ai_messages)
+                vm.dictate("ai-new")
                 out_use = io.StringIO()
                 with contextlib.redirect_stdout(out_use):
                     vm.dictate('ai-use local_aaaabbbbcccc1111')
@@ -3687,7 +3722,7 @@ class TestLocalSessionRecall(unittest.TestCase):
                 with self.assertRaises(KernelError):
                     vm.dictate("ai-sessions -1")
 
-    def test_aside_mode_preserves_context_and_logs_isolated(self):
+    def test_aside_mode_preserves_context_and_logs_aside(self):
         import ai
         from diagnostic_log import DiagnosticLog
 
@@ -3738,7 +3773,7 @@ class TestLocalSessionRecall(unittest.TestCase):
                 self.assertTrue(any("母版規則" in str(m.get("content")) for m in recorded_messages[0]))
                 self.assertTrue(any("岔開問一句" in str(m.get("content")) for m in recorded_messages[0]))
 
-                # 2. Original local_* session still has 1 turn; aside turn logged under isolated_*
+                # 2. Original local_* session still has 1 turn; aside turn logged under aside_*
                 vm.dictate("(ai-sessions)")
                 local_rows = vm.pop()["local"]
                 self.assertEqual(len(local_rows), 1)
@@ -3746,18 +3781,148 @@ class TestLocalSessionRecall(unittest.TestCase):
 
                 check_logger = DiagnosticLog(db_path, environment=env)
                 try:
-                    iso_rows = check_logger.connection.execute(
-                        "SELECT remote_session_id, metadata_json FROM turns WHERE remote_session_id LIKE 'isolated_%'"
+                    aside_rows = check_logger.connection.execute(
+                        "SELECT remote_session_id, metadata_json FROM turns WHERE remote_session_id LIKE 'aside_%'"
                     ).fetchall()
-                    self.assertEqual(len(iso_rows), 1)
-                    meta = json.loads(iso_rows[0]["metadata_json"])
+                    self.assertEqual(len(aside_rows), 1)
+                    meta = json.loads(aside_rows[0]["metadata_json"])
                     self.assertEqual(meta.get("kind"), "aside")
                     self.assertEqual(meta.get("aside_from"), "local_base111122223333")
+                    iso_rows = check_logger.connection.execute(
+                        "SELECT remote_session_id FROM turns WHERE remote_session_id LIKE 'isolated_%'"
+                    ).fetchall()
+                    self.assertEqual(len(iso_rows), 0)
                 finally:
                     check_logger.close()
                     diag_log = vm.host.get("diagnostic_log")
                     if diag_log is not None:
                         diag_log.close()
+
+    def test_cli_execute_ai_use_and_aside_workflows(self):
+        import ai
+        from diagnostic_log import DiagnosticLog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            db_path = cfg_dir / "db" / "ai-diagnostics.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            logger = DiagnosticLog(db_path, environment=env)
+            try:
+                rid = logger.start_runtime(source_path="test.py", runtime_path=tmpdir, runtime_version="3.13")
+                p1 = logger.store_content("prompt", "初始問題")
+                t1 = logger.start_turn(rid, prompt_content_id=p1, remote_session_id="local_cli111122223333")
+                logger.finish_turn(t1, output_text="初始回答", output_status="complete", status="completed")
+            finally:
+                logger.close()
+
+            def make_fake_stream(reply_text, sink):
+                class FakeSSE:
+                    status = 200
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        pass
+                    def __iter__(self):
+                        yield f'data: {json.dumps({"choices": [{"delta": {"content": reply_text}}]})}\n\n'.encode("utf-8")
+                        yield b"data: [DONE]\n\n"
+
+                def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+                    sink.append(list(messages))
+                    return FakeSSE()
+                return fake_stream
+
+            init_code = (HERE / "init.f").read_text(encoding="utf-8")
+
+            # 1. Mainstream continuation via -e s" ..." (ai-use) ai: ...
+            calls1 = []
+            out1, err1 = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "sk-test", "COLUMBUS_API_KEY": "test-key"}), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Continued!", calls1)):
+                vm1 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm1.dictate(init_code)
+                vm1.host["headless"] = False
+                vm1.host["argv"] = ["-e", 's" local_cli111122223333" (ai-use) ai: follow up']
+                try:
+                    with contextlib.redirect_stdout(out1), contextlib.redirect_stderr(err1):
+                        vm1.dictate("?cli")
+                finally:
+                    diag1 = vm1.host.get("diagnostic_log")
+                    if diag1 is not None:
+                        diag1.close()
+
+            self.assertEqual(vm1.host.get("ai_local_session_id"), "local_cli111122223333")
+            contents1 = [m.get("content") for m in calls1[0]]
+            self.assertIn("初始問題", contents1)
+            self.assertIn("初始回答", contents1)
+            self.assertTrue(any("follow up" in str(c) for c in contents1))
+            self.assertIn("Continued!", out1.getvalue())
+            self.assertNotIn("Using local session", out1.getvalue())
+            self.assertIn("SESSION_ID=local_cli111122223333", err1.getvalue())
+            self.assertNotIn("ASIDE_ID=", err1.getvalue())
+
+            # 2. Batch aside reuse via -e s" ..." (ai-use) aside: ...
+            calls2 = []
+            out2, err2 = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "sk-test", "COLUMBUS_API_KEY": "test-key"}), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Aside!", calls2)):
+                vm2 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm2.dictate(init_code)
+                vm2.host["headless"] = False
+                vm2.host["argv"] = ["-e", 's" local_cli111122223333" (ai-use) aside: batch question']
+                try:
+                    with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err2):
+                        vm2.dictate("?cli")
+                finally:
+                    diag2 = vm2.host.get("diagnostic_log")
+                    if diag2 is not None:
+                        diag2.close()
+
+            contents2 = [m.get("content") for m in calls2[0]]
+            self.assertIn("初始問題", contents2)
+            self.assertTrue(any("follow up" in str(c) for c in contents2))
+            self.assertTrue(any("batch question" in str(c) for c in contents2))
+            self.assertIn("Aside!", out2.getvalue())
+            self.assertNotIn("Using local session", out2.getvalue())
+            err2_txt = err2.getvalue()
+            self.assertIn("ASIDE_FROM=local_cli111122223333", err2_txt)
+            self.assertIn("ASIDE_ID=aside_", err2_txt)
+            self.assertNotIn("SESSION_ID=", err2_txt)
+            self.assertNotIn("DIAG_SESSION_ID=", err2_txt)
+
+            # 3. Standalone aside via -e aside: ...
+            calls3 = []
+            out3, err3 = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "sk-test", "COLUMBUS_API_KEY": "test-key"}), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Quick!", calls3)):
+                vm3 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm3.dictate(init_code)
+                vm3.host["headless"] = False
+                vm3.host["argv"] = ["-e", "aside: quick question"]
+                try:
+                    with contextlib.redirect_stdout(out3), contextlib.redirect_stderr(err3):
+                        vm3.dictate("?cli")
+                finally:
+                    diag3 = vm3.host.get("diagnostic_log")
+                    if diag3 is not None:
+                        diag3.close()
+
+            err3_txt = err3.getvalue()
+            self.assertIn("ASIDE_ID=aside_", err3_txt)
+            self.assertNotIn("ASIDE_FROM=", err3_txt)
+            self.assertNotIn("SESSION_ID=", err3_txt)
+
+            check_logger = DiagnosticLog(db_path, environment=env)
+            try:
+                local_turns = check_logger.connection.execute(
+                    "SELECT COUNT(*) AS c FROM turns WHERE remote_session_id = 'local_cli111122223333'"
+                ).fetchone()["c"]
+                self.assertEqual(local_turns, 2)
+                aside_turns = check_logger.connection.execute(
+                    "SELECT COUNT(*) AS c FROM turns WHERE remote_session_id LIKE 'aside_%'"
+                ).fetchone()["c"]
+                self.assertEqual(aside_turns, 2)
+            finally:
+                check_logger.close()
 
     def test_config_yaml_tmp_dir_and_verbose_logging(self):
         import ai

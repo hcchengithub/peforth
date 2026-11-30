@@ -139,10 +139,22 @@ Switched to chat mode (chat>). Type '/forth' to return to Forth mode.
 chat>
 ```
 
-In Forth mode, you can still ask the AI directly using `ai:`:
+In Forth mode, you can still ask the AI directly using `ai:` (or `aside:` to borrow context read-only without modifying the session):
 ```forth
 ai: calculate 355 113 / in Forth
 ```
+
+### Command-Line Execution (`-e`)
+
+Run Forth words, one-off AI turns, or read-only batch reuse directly from the shell:
+
+```bash
+f -e run-monitor
+f -e ai: Tell me a joke.
+f -e ai-use local_... aside: Why is that funny?
+```
+
+When `-e` runs an AI turn, `stderr` outputs `SESSION_ID=<id>` for mainstream turns (`local_<id>` or `sess_<id>`), or `ASIDE_FROM=<id>` and `ASIDE_ID=aside_<id>` for aside turns. For quiet batch scripts, prepend `: nokia2 ; s" local_..." (ai-use)`.
 
 To exit peforth:
 ```text

@@ -749,7 +749,7 @@ code (ai-use)
         vm.host["ai_messages"] = messages
         title = summary or "(untitled)"
         user_turns = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
-        print(f"Using local session {label_text}: {title} [{sid}] ({user_turns} turn(s))")
+        vm.host["ai_last_use_message"] = f"Using local session {label_text}: {title} [{sid}] ({user_turns} turn(s))"
 
     if isinstance(choice, int) and not isinstance(choice, bool):
         snapshot = vm.host.get("ai_session_rows") or []
@@ -800,16 +800,19 @@ code (ai-use)
     vm.host.pop("ai_local_session_id", None)
     vm.host.pop("ai_messages", None)
     title = ai._session_title(row["id"]) or "(untitled)"
-    print(f"Using session {label}: {title} [{row['id']}]")
+    vm.host["ai_last_use_message"] = f"Using session {label}: {title} [{row['id']}]"
     end-code
-    // ( session-number | session-ID -- ) Select a session by number or session ID from stack.
+    // ( session-number | session-ID -- ) Silently select a remote or local session from stack (for scripts/batch).
     last :: safe=True
 
-: ai-use
-    BL word
-    (ai-use)
-    ;
-    // ( <id> -- ) Select a session by number or session ID from input stream.
+code ai-use
+    vm.push(vm.input.read() or "")
+    yield from vm.call(vm.tick("(ai-use)"))
+    msg = vm.host.get("ai_last_use_message")
+    if msg:
+        print(msg)
+    end-code
+    // ( <id> -- ) Select a remote or local session by number or session ID from input stream, printing confirmation.
     last :: safe=True
 
 code ai-new

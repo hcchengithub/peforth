@@ -4436,6 +4436,9 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
         return
 
     vm.host["ai_user_lang"] = _detect_user_lang(prompt)
+    if session_id and not isolated_session:
+        vm.host["ai_last_turn_session_id"] = session_id
+        vm.host["ai_last_aside_from"] = None
     system_instructions = str(opts["instruction"]) if opts.get("instruction") else get_system_prompt(vm)
     active_tools = [] if isolated_session else _resolve_tools_list(AGENTS_TOOLS_DEFINITION, opts.get("tools"))
     logger = vm.host.get("diagnostic_log")
@@ -4524,6 +4527,8 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                     session_id = discovered_id
                     if not isolated_session:
                         vm.host["ai_active_session_id"] = session_id
+                        vm.host["ai_last_turn_session_id"] = session_id
+                        vm.host["ai_last_aside_from"] = None
                     if logger is not None and turn_id is not None:
                         try:
                             logger.set_turn_session(turn_id, session_id)
@@ -5001,11 +5006,13 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
     isolated_session = is_subagent or aside_mode or bool(opts.get("isolated_session")) or vm.host.pop("ai_isolated_session_once", False)
     if is_subagent:
         diag_session_id = f"subagent_{uuid.uuid4().hex[:16]}"
-    elif isolated_session:
-        diag_session_id = f"isolated_{uuid.uuid4().hex[:16]}"
+    elif aside_mode or isolated_session:
+        diag_session_id = f"aside_{uuid.uuid4().hex[:16]}"
     else:
         diag_session_id = _ensure_local_session_id(vm)
-    vm.host["ai_last_diag_session_id"] = diag_session_id
+    if not is_subagent:
+        vm.host["ai_last_turn_session_id"] = diag_session_id
+        vm.host["ai_last_aside_from"] = aside_from if aside_mode else None
 
     # Start diagnostic turn tracking if enabled
     if not is_subagent:
@@ -5030,9 +5037,9 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 if opts.get("tools") is not None:
                     turn_meta["tools"] = [t.get("function", {}).get("name") for t in active_tools]
                 meta_json = json.dumps(turn_meta, ensure_ascii=False)
-            elif aside_mode:
+            elif aside_mode or isolated_session:
                 turn_meta = {"kind": "aside", "model": model, "provider": p_name}
-                if aside_from:
+                if aside_mode and aside_from:
                     turn_meta["aside_from"] = aside_from
                 meta_json = json.dumps(turn_meta, ensure_ascii=False)
             elif opts:
