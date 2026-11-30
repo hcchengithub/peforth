@@ -72,4 +72,12 @@ chat> herdr: w5:pN 最後一輪問答是檢查 BIOS 和 EC 的版本，我
   "%userprofile%\Documents\GitHub\peforth\docs\development\Tour Guides\<filename>.md" 
   其中 filename 你幫我想。我希望利用這個方式來示範給我們的 user 看，我們有哪些功能。
 ```  
-  
+---
+herdr: w4:p1 是 peforth 幫我把 LINE Messenger install 起來的全過程, 
+利用這個實際的場景來寫成 tour guide。
+你利用那段對話原原本本、都不要經過任何修改，把它改寫成 tour guide 存到這裡: 
+"d:\GitHub\peforth\docs\development\Tour Guides\<filename>.md" 
+其中 filename 你幫我想。我希望利用這個方式來示範給我們的 user 看我們有哪些功能。
+參考 Tour Guide folder 裡面現有的樣本，照他們的 Style 風格。
+
+---  
