@@ -2717,6 +2717,17 @@ def resolve_local_session_id(selector, *, vm=None, logger=None) -> tuple[str, st
         raise RuntimeError(f"No local session number or ID suffix matches {selector!r}.")
 
     if isinstance(selector, str) and selector:
+        if selector.startswith("fork_"):
+            fork_ids = logger.list_fork_session_ids(limit=200)
+            exact = [fid for fid in fork_ids if fid == selector]
+            if len(exact) == 1:
+                return exact[0], _short_id(exact[0])
+            suffix = [fid for fid in fork_ids if _short_id(fid) == selector or fid.endswith(selector)]
+            if len(suffix) == 1:
+                return suffix[0], _short_id(suffix[0])
+            if len(suffix) > 1:
+                raise RuntimeError(f"Forked session ID suffix {selector!r} is ambiguous; use the full ID.")
+            raise RuntimeError(f"No forked session matches {selector!r}.")
         exact = [r for r in all_rows if r["session_id"] == selector]
         if len(exact) == 1:
             sid = exact[0]["session_id"]
@@ -2729,7 +2740,21 @@ def resolve_local_session_id(selector, *, vm=None, logger=None) -> tuple[str, st
             raise RuntimeError(f"Local session ID suffix {selector!r} is ambiguous; use the full ID.")
         raise RuntimeError(f"No local session matches {selector!r}.")
 
-    raise RuntimeError("Expected a local session number or local_* session ID.")
+    raise RuntimeError("Expected a local session number or local_*/fork_* session ID.")
+
+
+def get_fork_metadata(session_id: str, *, vm=None) -> dict | None:
+    """Return fork pointer metadata for a fork_* session from ai-diagnostics.sqlite3."""
+    if not isinstance(session_id, str) or not session_id.startswith("fork_"):
+        return None
+    logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
+    if logger is None:
+        return None
+    try:
+        return logger.get_fork_metadata(session_id)
+    finally:
+        if should_close:
+            logger.close()
 
 
 def get_local_session_details(selector, *, vm=None) -> dict:
@@ -2760,52 +2785,49 @@ def get_local_session_details(selector, *, vm=None) -> dict:
     return details
 
 
+def _extract_remote_session_messages(vm, remote_session_id: str) -> list[dict]:
+    """Extract user/assistant text messages from a remote session (using local mirror via get_ai_session_context)."""
+    try:
+        ctx = get_ai_session_context(vm, remote_session_id)
+        raw_items = ctx.get("items") or []
+    except Exception:
+        return []
+    extracted = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role in ("user", "assistant"):
+            text = extract_item_text(item) if "content" in item else str(item.get("text") or "")
+            if text:
+                extracted.append({"role": role, "content": text})
+    return extracted
+
+
 def recall_local_session_messages(selector, *, vm=None) -> tuple[str, list[dict], str]:
-    """Recall a local_* stateless session from ai-diagnostics.sqlite3 into chat messages."""
+    """Recall a local_* or fork_* stateless session from ai-diagnostics.sqlite3 into chat messages."""
     logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
     if logger is None:
         raise RuntimeError("No diagnostic logging database found.")
     try:
-        rows = (vm.host.get("ai_local_session_rows") if (vm is not None and hasattr(vm, "host")) else None) or []
-        all_rows = logger.list_local_sessions(limit=200)
-        session_id = None
-        if isinstance(selector, int) and not isinstance(selector, bool):
-            candidates = rows or all_rows
-            if 1 <= selector <= len(candidates):
-                session_id = candidates[selector - 1]["session_id"]
-            else:
-                matches = [r for r in all_rows if _short_id(r["session_id"]) == str(selector)]
-                if len(matches) == 1:
-                    session_id = matches[0]["session_id"]
-                elif len(matches) > 1:
-                    raise RuntimeError(f"Local session ID suffix {selector!r} is ambiguous; use the full ID.")
-                else:
-                    raise RuntimeError(f"No local session number or ID suffix matches {selector!r}.")
-        elif isinstance(selector, str) and selector.strip():
-            sel = selector.strip()
-            exact = [r for r in all_rows if r["session_id"] == sel]
-            if len(exact) == 1:
-                session_id = exact[0]["session_id"]
-            else:
-                suffix = [r for r in all_rows if _short_id(r["session_id"]) == sel or r["session_id"].endswith(sel)]
-                if len(suffix) == 1:
-                    session_id = suffix[0]["session_id"]
-                elif len(suffix) > 1:
-                    raise RuntimeError(f"Local session ID suffix {sel!r} is ambiguous; use the full ID.")
-                else:
-                    raise RuntimeError(f"No local session matches {sel!r}.")
-        else:
-            raise RuntimeError("Expected a local session number or local_* session ID.")
-
-        turns = logger.recall_local_session_turns(session_id)
-        if not turns:
-            raise RuntimeError(f"No turns found in diagnostic DB for local session {session_id!r}.")
+        session_id, _label = resolve_local_session_id(selector, vm=vm, logger=logger)
+        turns, root_external = logger.recall_session_turns_with_ancestors(session_id)
         description = logger.get_local_session_description(session_id)
+        if not description and session_id.startswith("fork_"):
+            fork_meta = logger.get_fork_metadata(session_id)
+            if fork_meta and fork_meta.get("forked_from"):
+                parent_desc = logger.get_local_session_description(fork_meta["forked_from"])
+                description = parent_desc or f"Fork of {fork_meta['forked_from']}"
     finally:
         if should_close:
             logger.close()
 
+    remote_msgs = _extract_remote_session_messages(vm, root_external) if root_external else []
+    if not turns and not remote_msgs:
+        raise RuntimeError(f"No turns found in diagnostic DB for local session {session_id!r}.")
+
     messages = [{"role": "system", "content": get_system_prompt(vm)}]
+    messages.extend(remote_msgs)
     for t in turns:
         prompt_text = (t.get("prompt_text") or "").strip()
         output_text = (t.get("output_text") or "").strip()
@@ -2846,13 +2868,19 @@ def reconstruct_local_session_timeline(session_id: str, *, vm=None) -> list[dict
     if logger is None:
         return []
     try:
-        turns = logger.recall_local_session_turns(session_id)
-        if not turns:
-            return []
-        events = logger.recall_local_session_timeline_events(session_id) if hasattr(logger, "recall_local_session_timeline_events") else []
+        if hasattr(logger, "recall_session_timeline_with_ancestors"):
+            turns, events, root_external = logger.recall_session_timeline_with_ancestors(session_id)
+        else:
+            turns = logger.recall_local_session_turns(session_id)
+            events = logger.recall_local_session_timeline_events(session_id) if hasattr(logger, "recall_local_session_timeline_events") else []
+            root_external = None
     finally:
         if should_close:
             logger.close()
+
+    remote_msgs = _extract_remote_session_messages(vm, root_external) if root_external else []
+    if not turns and not remote_msgs:
+        return []
 
     events_by_turn = {}
     for ev in events:
@@ -2864,6 +2892,7 @@ def reconstruct_local_session_timeline(session_id: str, *, vm=None) -> list[dict
     messages = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
+    messages.extend(remote_msgs)
 
     for t in turns:
         tid = t.get("turn_id")
@@ -3147,7 +3176,7 @@ def get_ai_context(vm) -> dict:
                 logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
                 if logger is not None:
                     try:
-                        db_turns = logger.recall_local_session_turns(local_id)
+                        db_turns, _ = logger.recall_session_turns_with_ancestors(local_id)
                         turn_idx = 0
                         for item in items:
                             if not isinstance(item, dict):
@@ -3221,7 +3250,7 @@ def get_ai_session_context(vm, selector) -> dict:
         selector = int(selector)
 
     is_local = False
-    if isinstance(selector, str) and selector.startswith("local_"):
+    if isinstance(selector, str) and selector.startswith(("local_", "fork_")):
         is_local = True
     elif isinstance(selector, int):
         local_rows = vm.host.get("ai_local_session_rows") or []
@@ -3238,7 +3267,11 @@ def get_ai_session_context(vm, selector) -> dict:
             if logger is not None:
                 try:
                     all_local = logger.list_local_sessions(limit=200)
-                    if isinstance(selector, str) and any(r["session_id"] == selector or _short_id(r["session_id"]) == selector for r in all_local):
+                    fork_ids = logger.list_fork_session_ids(limit=200) if hasattr(logger, "list_fork_session_ids") else []
+                    if isinstance(selector, str) and (
+                        any(r["session_id"] == selector or _short_id(r["session_id"]) == selector for r in all_local)
+                        or any(fid == selector or _short_id(fid) == selector for fid in fork_ids)
+                    ):
                         is_local = True
                     elif isinstance(selector, int) and any(_short_id(r["session_id"]) == str(selector) for r in all_local):
                         is_local = True
@@ -3322,6 +3355,165 @@ def get_ai_session_context(vm, selector) -> dict:
             "timestamp": session_ts,
             "items": items,
         }
+
+
+def fork_session(selector=None, *, vm=None) -> dict:
+    """Fork an active or specified remote/local/fork session into a pointer-only fork_<16-hex> branch."""
+    import copy
+
+    if vm is None or not hasattr(vm, "host"):
+        raise RuntimeError("fork_session requires an active VM.")
+
+    sel = selector
+    if isinstance(sel, str):
+        sel = sel.strip()
+        if not sel:
+            sel = None
+        elif sel.isdigit():
+            sel = int(sel)
+
+    forked_up_to_turn_id = None
+    if sel is None:
+        active_id = vm.host.get("ai_active_session_id")
+        if active_id:
+            source_sid = active_id
+            extracted = _extract_remote_session_messages(vm, active_id)
+            messages = [{"role": "system", "content": get_system_prompt(vm)}]
+            messages.extend(extracted)
+            title = _session_title(active_id) or "(untitled)"
+            label = "current"
+        else:
+            cur_msgs = vm.host.get("ai_messages") or []
+            cur_sid = vm.host.get("ai_local_session_id")
+            has_user_turn = any(isinstance(m, dict) and m.get("role") == "user" for m in cur_msgs)
+            if has_user_turn:
+                source_sid = cur_sid or _ensure_local_session_id(vm)
+                messages = _sanitize_messages(copy.deepcopy(list(cur_msgs)))
+                if not messages or not (isinstance(messages[0], dict) and messages[0].get("role") == "system"):
+                    messages.insert(0, {"role": "system", "content": get_system_prompt(vm)})
+                title = ""
+                logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
+                if logger is not None:
+                    try:
+                        forked_up_to_turn_id = logger.get_latest_turn_id(source_sid)
+                        title = logger.get_local_session_description(source_sid)
+                    finally:
+                        if should_close:
+                            logger.close()
+                if not title:
+                    for m in messages:
+                        if isinstance(m, dict) and m.get("role") == "user":
+                            c = m.get("content")
+                            text = c if isinstance(c, str) else extract_item_text(m)
+                            title = extract_first_sentence(text, max_chars=80)
+                            if title:
+                                break
+                title = title or "(untitled)"
+                label = "current"
+            elif cur_sid:
+                source_sid, messages, summary = recall_local_session_messages(cur_sid, vm=vm)
+                logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
+                if logger is not None:
+                    try:
+                        forked_up_to_turn_id = logger.get_latest_turn_id(source_sid)
+                    finally:
+                        if should_close:
+                            logger.close()
+                title = summary or "(untitled)"
+                label = "current"
+            else:
+                raise RuntimeError("No active AI session to fork.")
+    else:
+        def _fork_local(sel_arg, label_override=None):
+            nonlocal forked_up_to_turn_id
+            sid, msgs, summary = recall_local_session_messages(sel_arg, vm=vm)
+            logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
+            if logger is not None:
+                try:
+                    forked_up_to_turn_id = logger.get_latest_turn_id(sid)
+                finally:
+                    if should_close:
+                        logger.close()
+            lbl = label_override if label_override is not None else (str(sel_arg) if isinstance(sel_arg, int) else _short_id(sid))
+            return sid, msgs, (summary or "(untitled)"), lbl
+
+        def _fork_remote(row, lbl):
+            rid = row.get("id") or row.get("session_id")
+            extracted = _extract_remote_session_messages(vm, rid)
+            msgs = [{"role": "system", "content": get_system_prompt(vm)}]
+            msgs.extend(extracted)
+            t = _session_title(rid) or row.get("description") or "(untitled)"
+            return rid, msgs, t, lbl
+
+        if isinstance(sel, int) and not isinstance(sel, bool):
+            snapshot = vm.host.get("ai_session_rows") or []
+            local_snapshot = vm.host.get("ai_local_session_rows") or []
+            if 1 <= sel <= len(snapshot):
+                source_sid, messages, title, label = _fork_remote(snapshot[sel - 1], str(sel))
+            elif len(snapshot) < sel <= len(snapshot) + len(local_snapshot):
+                source_sid, messages, title, label = _fork_local(sel - len(snapshot), str(sel))
+            else:
+                matches = [row for row in _list_remote_sessions() if _short_id(row.get("id")) == str(sel)]
+                if len(matches) == 1:
+                    source_sid, messages, title, label = _fork_remote(matches[0], str(sel))
+                elif len(matches) > 1:
+                    raise RuntimeError(f"Session ID suffix {sel!r} is ambiguous; use the full ID.")
+                else:
+                    source_sid, messages, title, label = _fork_local(sel, str(sel))
+        elif isinstance(sel, str) and sel:
+            if sel.startswith(("local_", "fork_")):
+                source_sid, messages, title, label = _fork_local(sel)
+            else:
+                matches = [row for row in _list_remote_sessions() if row.get("id") == sel or _short_id(row.get("id")) == sel]
+                if len(matches) == 1:
+                    row = matches[0]
+                    source_sid, messages, title, label = _fork_remote(row, _short_id(row.get("id") or row.get("session_id")))
+                elif len(matches) > 1:
+                    raise RuntimeError(f"Session ID suffix {sel!r} is ambiguous; use the full ID.")
+                else:
+                    source_sid, messages, title, label = _fork_local(sel)
+        else:
+            raise RuntimeError("(ai-fork) expects a session number, session ID, or empty selector.")
+
+    fork_id = f"fork_{uuid.uuid4().hex[:16]}"
+    forked_at = datetime.now(timezone.utc).isoformat()
+
+    vm.host.pop("ai_active_session_id", None)
+    vm.host.pop("ai_stateful_model", None)
+    vm.host.pop("ai_stateful_reasoning", None)
+    vm.host["ai_local_session_id"] = fork_id
+    vm.host["ai_messages"] = copy.deepcopy(messages)
+    vm.host["ai_forked_from"] = source_sid
+    vm.host["ai_forked_up_to_turn_id"] = forked_up_to_turn_id
+    vm.host["ai_forked_at"] = forked_at
+    vm.host["ai_last_fork_created"] = fork_id
+    vm.host["ai_last_fork_from"] = source_sid
+
+    init_diagnostics(vm)
+    _log_event(
+        vm,
+        "ai_session_forked",
+        session_id=fork_id,
+        payload={
+            "fork_session_id": fork_id,
+            "forked_from": source_sid,
+            "forked_up_to_turn_id": forked_up_to_turn_id,
+            "forked_at": forked_at,
+        },
+    )
+
+    user_turns = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
+    message = f"Forked session {label}: {title} [{source_sid}] -> [{fork_id}] ({user_turns} turn(s))"
+    return {
+        "fork_id": fork_id,
+        "forked_from": source_sid,
+        "forked_up_to_turn_id": forked_up_to_turn_id,
+        "forked_at": forked_at,
+        "label": label,
+        "title": title,
+        "user_turns": user_turns,
+        "message": message,
+    }
 
 
 def normalize_forth_source(source: str) -> str:
@@ -4439,6 +4631,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
     if session_id and not isolated_session:
         vm.host["ai_last_turn_session_id"] = session_id
         vm.host["ai_last_aside_from"] = None
+        vm.host["ai_last_fork_from"] = None
     system_instructions = str(opts["instruction"]) if opts.get("instruction") else get_system_prompt(vm)
     active_tools = [] if isolated_session else _resolve_tools_list(AGENTS_TOOLS_DEFINITION, opts.get("tools"))
     logger = vm.host.get("diagnostic_log")
@@ -5013,6 +5206,10 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
     if not is_subagent:
         vm.host["ai_last_turn_session_id"] = diag_session_id
         vm.host["ai_last_aside_from"] = aside_from if aside_mode else None
+        if not aside_mode and not isolated_session and diag_session_id.startswith("fork_"):
+            vm.host["ai_last_fork_from"] = vm.host.get("ai_forked_from")
+        else:
+            vm.host["ai_last_fork_from"] = None
 
     # Start diagnostic turn tracking if enabled
     if not is_subagent:
@@ -5041,6 +5238,15 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 turn_meta = {"kind": "aside", "model": model, "provider": p_name}
                 if aside_mode and aside_from:
                     turn_meta["aside_from"] = aside_from
+                meta_json = json.dumps(turn_meta, ensure_ascii=False)
+            elif diag_session_id.startswith("fork_"):
+                turn_meta = {"kind": "fork", "model": model, "provider": p_name}
+                if vm.host.get("ai_forked_from"):
+                    turn_meta["forked_from"] = vm.host.get("ai_forked_from")
+                if vm.host.get("ai_forked_up_to_turn_id"):
+                    turn_meta["forked_up_to_turn_id"] = vm.host.get("ai_forked_up_to_turn_id")
+                if vm.host.get("ai_forked_at"):
+                    turn_meta["forked_at"] = vm.host.get("ai_forked_at")
                 meta_json = json.dumps(turn_meta, ensure_ascii=False)
             elif opts:
                 meta_json = json.dumps(

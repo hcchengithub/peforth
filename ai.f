@@ -622,6 +622,8 @@ code (ai-status)
         title = (info.get("description") or "").strip() or "(untitled)"
         label = label_override if label_override is not None else info["label"]
         print(f"Session: {label} [{info['session_id']}]")
+        if info.get("forked_from"):
+            print(f"Forked from: {info['forked_from']}")
         print(f"Title: {title}")
         print(f"Time: {ai._format_time(info.get('created_at'))} ~ {ai._format_time(info.get('last_active_at'))}")
         print(f"Turns: {info.get('turn_count', 0)}")
@@ -664,7 +666,10 @@ code (ai-status)
                 reasoning_str = f" (Reasoning: {reasoning})" if reasoning and str(reasoning).lower() != "none" else ""
                 runtime_id = vm.host.get("diagnostic_runtime_id")
                 local_id = ctx.get("session_id") or vm.host.get("ai_local_session_id") or ai._ensure_local_session_id(vm)
-                print(f"Active AI session: local (in-memory) [{local_id}]")
+                kind_label = "fork" if str(local_id).startswith("fork_") else "local"
+                print(f"Active AI session: {kind_label} (in-memory) [{local_id}]")
+                if vm.host.get("ai_forked_from"):
+                    print(f"Forked from: {vm.host['ai_forked_from']}")
                 print("Mode: Stateless (/chat/completions; use 'ai-promote' to promote to a remote session)")
                 if first_sentence:
                     print(f"Topic: {first_sentence}")
@@ -702,7 +707,7 @@ code (ai-status)
         return
 
     if isinstance(selector, str) and selector:
-        if selector.startswith("local_"):
+        if selector.startswith(("local_", "fork_")):
             _print_local_details(selector)
             return
         local_matches = [
@@ -747,6 +752,24 @@ code (ai-use)
         vm.host.pop("ai_stateful_reasoning", None)
         vm.host["ai_local_session_id"] = sid
         vm.host["ai_messages"] = messages
+        if sid.startswith("fork_"):
+            fmeta = ai.get_fork_metadata(sid, vm=vm) or {}
+            if fmeta.get("forked_from"):
+                vm.host["ai_forked_from"] = fmeta["forked_from"]
+            else:
+                vm.host.pop("ai_forked_from", None)
+            if fmeta.get("forked_up_to_turn_id"):
+                vm.host["ai_forked_up_to_turn_id"] = fmeta["forked_up_to_turn_id"]
+            else:
+                vm.host.pop("ai_forked_up_to_turn_id", None)
+            if fmeta.get("forked_at"):
+                vm.host["ai_forked_at"] = fmeta["forked_at"]
+            else:
+                vm.host.pop("ai_forked_at", None)
+        else:
+            vm.host.pop("ai_forked_from", None)
+            vm.host.pop("ai_forked_up_to_turn_id", None)
+            vm.host.pop("ai_forked_at", None)
         title = summary or "(untitled)"
         user_turns = sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "user")
         vm.host["ai_last_use_message"] = f"Using local session {label_text}: {title} [{sid}] ({user_turns} turn(s))"
@@ -770,7 +793,7 @@ code (ai-use)
             row = matches[0]
             label = str(choice)
     elif isinstance(choice, str) and choice:
-        if choice.startswith("local_"):
+        if choice.startswith(("local_", "fork_")):
             _activate_local(choice, ai._short_id(choice))
             return
         matches = [row for row in ai._list_remote_sessions()
@@ -799,10 +822,13 @@ code (ai-use)
     vm.host["ai_active_session_id"] = row["id"]
     vm.host.pop("ai_local_session_id", None)
     vm.host.pop("ai_messages", None)
+    vm.host.pop("ai_forked_from", None)
+    vm.host.pop("ai_forked_up_to_turn_id", None)
+    vm.host.pop("ai_forked_at", None)
     title = ai._session_title(row["id"]) or "(untitled)"
     vm.host["ai_last_use_message"] = f"Using session {label}: {title} [{row['id']}]"
     end-code
-    // ( session-number | session-ID -- ) Silently select a remote or local session from stack (for scripts/batch).
+    // ( session-number | session-ID -- ) Silently select a remote, local, or forked session from stack (for scripts/batch).
     last :: safe=True
 
 code ai-use
@@ -812,7 +838,34 @@ code ai-use
     if msg:
         print(msg)
     end-code
-    // ( <id> -- ) Select a remote or local session by number or session ID from input stream, printing confirmation.
+    // ( <id> -- ) Select a remote, local, or forked session by number or session ID from input stream, printing confirmation.
+    last :: safe=True
+
+code (ai-fork)
+    import ai
+
+    choice = vm.pop()
+    if choice is None:
+        choice = ""
+    info = ai.fork_session(choice, vm=vm)
+    vm.host["ai_last_fork_message"] = info["message"]
+    end-code
+    // ( [selector] -- ) Silently fork the active or specified session into a new pointer-only fork_<16-hex> branch (for scripts/batch).
+    last :: safe=True
+
+code ai-fork
+    saved_itib = vm.input.itib
+    tok = vm.input.read()
+    if tok and tok in vm.words:
+        vm.input.itib = saved_itib
+        tok = ""
+    vm.push(tok or "")
+    yield from vm.call(vm.tick("(ai-fork)"))
+    msg = vm.host.get("ai_last_fork_message")
+    if msg:
+        print(msg)
+    end-code
+    // ( [<id>] -- ) Fork the active or specified session into a new pointer-only fork_<16-hex> branch, printing confirmation.
     last :: safe=True
 
 code ai-new
@@ -822,6 +875,9 @@ code ai-new
     vm.host.pop("ai_messages", None)
     vm.host.pop("ai_stateful_model", None)
     vm.host.pop("ai_stateful_reasoning", None)
+    vm.host.pop("ai_forked_from", None)
+    vm.host.pop("ai_forked_up_to_turn_id", None)
+    vm.host.pop("ai_forked_at", None)
     if prev_id:
         ai._log_event(vm, "ai_session_reset", session_id=prev_id, payload={"previous_session_id": prev_id})
     print("A fresh AI session will be created for this Forth process on its next request.")

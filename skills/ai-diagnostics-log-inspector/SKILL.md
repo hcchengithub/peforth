@@ -12,7 +12,7 @@ Use this skill to inspect peforth AI diagnostic databases (`ai-diagnostics.sqlit
 - The skill's repository location identifies where the instructions are stored. It does not identify which database to inspect.
 - Establish the target host and database from the user's request or supplied paths. A WSL agent may inspect a Windows database, and a Windows agent may inspect a WSL database.
 - Do not silently substitute the caller's own database for the requested target. If the target is unclear, ask which host/database to inspect.
-- Identify the selected runtime, session ID (`local_<16-hex>`, `subagent_<16-hex>`, `aside_<16-hex>`, or `sess_...`), and turn explicitly. Do not assume the newest runtime is the target just because it is active.
+- Identify the selected runtime, session ID (`local_<16-hex>`, `fork_<16-hex>`, `subagent_<16-hex>`, `aside_<16-hex>`, or `sess_...`), and turn explicitly. Do not assume the newest runtime is the target just because it is active.
 - If the caller's own activity is logged in the target database, it can appear in broad queries. Exclude the caller runtime when the user wants prior activity, or use a fixed event-ID/time cutoff for a stable view. Report the scope used.
 - Use read-only diagnostics and SQLite access (such as Forth `ai-diagnostics-query` or read-only Python `sqlite3`). Do not alter, checkpoint, or delete the database or its WAL files.
 
@@ -41,11 +41,13 @@ In `turns.remote_session_id` and `timeline.session_id`, every conversation conte
    - Generated automatically when a local in-memory conversation (`vm.host["ai_messages"]`) starts.
    - If the user runs `ai-new` multiple times within the **same `runtime_id`**, each conversation context gets its own distinct `local_<16-hex>` ID, and `timeline` records an `ai_session_reset` event with `{"previous_session_id": "local_..."}`.
    - Always group or filter turns by `turns.remote_session_id` (not just `runtime_id`) so separate contexts separated by `ai-new` inside one process are not mixed together.
-2. **Subagent turns (`subagent_<16-hex>`)**:
+2. **Forked branch sessions (`fork_<16-hex>`)**:
+   - Created by `ai-fork` / `(ai-fork)` from an active or specified `local_*`, `fork_*`, or remote `sess_*` session, and excluded from `ai-sessions`. `timeline` records `ai_session_forked` (`{"fork_session_id": "fork_...", "forked_from": "...", "forked_up_to_turn_id": "...", "forked_at": "..."}`), while `turns` stores only the new turns executed on the branch (`metadata_json` has `kind: "fork"`).
+3. **Subagent turns (`subagent_<16-hex>`)**:
    - Used for isolated `subagent:` / `SUBAGENT:` / `(subagent)` / `herdr:` / `ai-cleanup:` calls or re-entrant `(ai)` calls inside a tool task. Linked to the parent turn via `metadata_json` (`kind: "subagent"`, `parent_turn_id`).
-3. **Aside / one-off isolated turns (`aside_<16-hex>`)**:
+4. **Aside / one-off isolated turns (`aside_<16-hex>`)**:
    - Used for read-only `aside:` / `with-aside` turns (recording `kind: "aside"` and optional `aside_from` in `metadata_json`) and single stateless calls when `ai_isolated_session_once` is set (e.g., `ai-image-file`, `ai-screen`).
-4. **Stateful remote Agents API sessions (`sess_...`)**:
+5. **Stateful remote Agents API sessions (`sess_...`)**:
    - Active when the user selects a remote session with `ai-use` or promotes a local conversation with `ai-promote`.
    - When `ai-promote` promotes a local context to the cloud, `timeline` records an `ai_session_promoted` event with `{"from_local_session_id": "local_...", "to_remote_session_id": "sess_..."}`, linking the local and remote session history.
 

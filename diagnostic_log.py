@@ -489,10 +489,169 @@ class DiagnosticLog:
         ).fetchone()
         return str(row["description"]) if row and row["description"] else ""
 
+    def get_fork_metadata(self, session_id: str) -> dict | None:
+        """Return fork pointer metadata for a fork_* session from timeline or turn metadata."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        ev_row = self.connection.execute(
+            """
+            SELECT payload_json, recorded_at
+            FROM timeline
+            WHERE session_id = ? AND event_type = 'ai_session_forked'
+            ORDER BY event_id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        if ev_row and ev_row["payload_json"]:
+            try:
+                payload = json.loads(ev_row["payload_json"])
+            except (TypeError, json.JSONDecodeError):
+                payload = None
+            if isinstance(payload, dict) and payload.get("forked_from"):
+                return {
+                    "forked_from": str(payload["forked_from"]),
+                    "forked_up_to_turn_id": payload.get("forked_up_to_turn_id"),
+                    "forked_at": payload.get("forked_at") or ev_row["recorded_at"],
+                }
+
+        turn_row = self.connection.execute(
+            """
+            SELECT metadata_json, started_at
+            FROM turns
+            WHERE remote_session_id = ?
+            ORDER BY started_at ASC, turn_id ASC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        if turn_row and turn_row["metadata_json"]:
+            try:
+                meta = json.loads(turn_row["metadata_json"])
+            except (TypeError, json.JSONDecodeError):
+                meta = None
+            if isinstance(meta, dict) and meta.get("forked_from"):
+                return {
+                    "forked_from": str(meta["forked_from"]),
+                    "forked_up_to_turn_id": meta.get("forked_up_to_turn_id"),
+                    "forked_at": meta.get("forked_at") or turn_row["started_at"],
+                }
+        return None
+
+    def list_fork_session_ids(self, *, limit: int = 200) -> list[str]:
+        """List distinct fork_* session IDs ordered newest-first."""
+        rows = self.connection.execute(
+            """
+            SELECT session_id, MAX(ts) AS last_ts
+            FROM (
+                SELECT remote_session_id AS session_id, COALESCE(ended_at, started_at) AS ts
+                FROM turns
+                WHERE remote_session_id LIKE 'fork_%'
+                UNION ALL
+                SELECT session_id AS session_id, recorded_at AS ts
+                FROM timeline
+                WHERE session_id LIKE 'fork_%' AND event_type = 'ai_session_forked'
+            )
+            GROUP BY session_id
+            ORDER BY last_ts DESC, session_id DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [str(r["session_id"]) for r in rows if r["session_id"]]
+
+    def get_latest_turn_id(self, session_id: str) -> str | None:
+        """Return the most recent turn_id for a session, or None."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        row = self.connection.execute(
+            """
+            SELECT turn_id
+            FROM turns
+            WHERE remote_session_id = ?
+            ORDER BY started_at DESC, turn_id DESC
+            LIMIT 1
+            """,
+            (session_id,),
+        ).fetchone()
+        return str(row["turn_id"]) if row and row["turn_id"] else None
+
+    def recall_session_turns_with_ancestors(
+        self, session_id: str, *, _visited: set[str] | None = None
+    ) -> tuple[list[dict], str | None]:
+        """Return ordered turns for session_id, prepending ancestor turns when session_id is fork_*."""
+        visited = set(_visited or ())
+        if session_id in visited or len(visited) >= 32:
+            return [], None
+        visited.add(session_id)
+
+        own_turns = self.recall_local_session_turns(session_id)
+        if not isinstance(session_id, str) or not session_id.startswith("fork_"):
+            return own_turns, None
+
+        fork_meta = self.get_fork_metadata(session_id)
+        if not fork_meta or not fork_meta.get("forked_from"):
+            return own_turns, None
+
+        parent_sid = str(fork_meta["forked_from"])
+        if parent_sid.startswith(("local_", "fork_")) and parent_sid not in visited:
+            parent_turns, root_external = self.recall_session_turns_with_ancestors(
+                parent_sid, _visited=visited
+            )
+            up_to_tid = fork_meta.get("forked_up_to_turn_id")
+            if up_to_tid:
+                cut_idx = next(
+                    (i for i, t in enumerate(parent_turns) if t.get("turn_id") == up_to_tid),
+                    None,
+                )
+                if cut_idx is not None:
+                    parent_turns = parent_turns[: cut_idx + 1]
+                elif fork_meta.get("forked_at"):
+                    forked_at = str(fork_meta["forked_at"])
+                    parent_turns = [
+                        t for t in parent_turns
+                        if not t.get("started_at") or str(t["started_at"]) <= forked_at
+                    ]
+            elif fork_meta.get("forked_at"):
+                forked_at = str(fork_meta["forked_at"])
+                parent_turns = [
+                    t for t in parent_turns
+                    if not t.get("started_at") or str(t["started_at"]) <= forked_at
+                ]
+            return parent_turns + own_turns, root_external
+
+        return own_turns, parent_sid
+
+    def recall_session_timeline_with_ancestors(self, session_id: str) -> tuple[list[dict], list[dict], str | None]:
+        """Return (turns, timeline_events, root_external) including forked ancestors."""
+        turns, root_external = self.recall_session_turns_with_ancestors(session_id)
+        turn_ids = [t["turn_id"] for t in turns if t.get("turn_id")]
+        if not turn_ids:
+            return turns, [], root_external
+        placeholders = ",".join("?" for _ in turn_ids)
+        rows = self.connection.execute(
+            f"""
+            SELECT
+                e.event_id,
+                e.turn_id,
+                e.event_type,
+                e.call_id,
+                e.operation,
+                e.payload_json,
+                e.recorded_at,
+                e.sequence_no
+            FROM timeline e
+            WHERE e.turn_id IN ({placeholders})
+            ORDER BY e.sequence_no ASC, e.event_id ASC
+            """,
+            tuple(turn_ids),
+        ).fetchall()
+        return turns, [dict(r) for r in rows], root_external
+
     def delete_local_session(self, session_id: str) -> dict:
-        """Delete a local_* session's timeline, turns, local_sessions row, and orphan contents."""
-        if not isinstance(session_id, str) or not session_id.startswith("local_"):
-            raise ValueError(f"Expected a local_* session_id, got {session_id!r}")
+        """Delete a local_* or fork_* session's timeline, turns, local_sessions row, and orphan contents."""
+        if not isinstance(session_id, str) or not session_id.startswith(("local_", "fork_")):
+            raise ValueError(f"Expected a local_* or fork_* session_id, got {session_id!r}")
         with self._write_transaction():
             cur_tl = self.connection.execute(
                 """
@@ -533,7 +692,7 @@ class DiagnosticLog:
         }
 
     def get_local_session_details(self, session_id: str) -> dict | None:
-        """Return aggregated metadata and description for a local_* session."""
+        """Return aggregated metadata and description for a local_* or fork_* session."""
         rows = self.connection.execute(
             """
             SELECT
@@ -552,7 +711,22 @@ class DiagnosticLog:
             """,
             (session_id,),
         ).fetchall()
+        fork_meta = self.get_fork_metadata(session_id) if isinstance(session_id, str) and session_id.startswith("fork_") else None
         if not rows:
+            if fork_meta and fork_meta.get("forked_from"):
+                forked_at = fork_meta.get("forked_at")
+                return {
+                    "session_id": session_id,
+                    "description": f"Fork of {fork_meta['forked_from']}",
+                    "created_at": forked_at,
+                    "last_active_at": forked_at,
+                    "turn_count": 0,
+                    "models": [],
+                    "runtime_ids": [],
+                    "status": "forked",
+                    "error": None,
+                    "forked_from": fork_meta["forked_from"],
+                }
             return None
 
         created_at = rows[0]["started_at"]
@@ -587,7 +761,7 @@ class DiagnosticLog:
                             models.append(label)
 
         last_row = rows[-1]
-        return {
+        details = {
             "session_id": session_id,
             "description": description or "",
             "created_at": created_at,
@@ -598,6 +772,9 @@ class DiagnosticLog:
             "status": last_row["status"] or "unknown",
             "error": last_row["error_message"],
         }
+        if fork_meta and fork_meta.get("forked_from"):
+            details["forked_from"] = fork_meta["forked_from"]
+        return details
 
     def close(self) -> None:
         self.connection.close()

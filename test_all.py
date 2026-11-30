@@ -524,6 +524,8 @@ class TestSafePropertyAudit(unittest.TestCase):
             "ai-status",
             "(ai-use)",
             "ai-use",
+            "(ai-fork)",
+            "ai-fork",
             "ai-new",
             "ai-search",
             "ai-cancel",
@@ -3923,6 +3925,201 @@ class TestLocalSessionRecall(unittest.TestCase):
                 self.assertEqual(aside_turns, 2)
             finally:
                 check_logger.close()
+
+    def test_ai_fork_pointer_only_multi_turn_and_cli_workflows(self):
+        import ai
+        from diagnostic_log import DiagnosticLog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            db_path = cfg_dir / "db" / "ai-diagnostics.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            logger = DiagnosticLog(db_path, environment=env)
+            try:
+                rid = logger.start_runtime(source_path="test.py", runtime_path=tmpdir, runtime_version="3.13")
+                p1 = logger.store_content("prompt", "Template rule: answer briefly")
+                t1 = logger.start_turn(rid, prompt_content_id=p1, remote_session_id="local_basefork111122")
+                logger.finish_turn(t1, output_text="Understood, I will answer briefly.", output_status="complete", status="completed")
+            finally:
+                logger.close()
+
+            def make_fake_stream(reply_text, sink):
+                class FakeSSE:
+                    status = 200
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        pass
+                    def __iter__(self):
+                        yield f'data: {json.dumps({"choices": [{"delta": {"content": reply_text}}]})}\n\n'.encode("utf-8")
+                        yield b"data: [DONE]\n\n"
+
+                def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+                    sink.append(list(messages))
+                    return FakeSSE()
+                return fake_stream
+
+            init_code = (HERE / "init.f").read_text(encoding="utf-8")
+            env_vars = {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "sk-test", "COLUMBUS_API_KEY": "test-key"}
+
+            # 0. No active session -> no-arg ai-fork raises KernelError
+            with patch.dict(os.environ, env_vars):
+                vm0 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm0.dictate(init_code)
+                try:
+                    with self.assertRaises(KernelError):
+                        vm0.dictate("ai-fork")
+                finally:
+                    d0 = vm0.host.get("diagnostic_log")
+                    if d0 is not None:
+                        d0.close()
+
+            # 1. Silent (ai-fork) + multi-turn on fork_1 via -e
+            calls1 = []
+            out1, err1 = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env_vars), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Branch reply 1", calls1)):
+                vm1 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm1.dictate(init_code)
+                vm1.host["headless"] = False
+                vm1.host["argv"] = ["-e", 's" local_basefork111122" (ai-fork) ai: Fork step one']
+                try:
+                    with contextlib.redirect_stdout(out1), contextlib.redirect_stderr(err1):
+                        vm1.dictate("?cli")
+                    fork1_id = vm1.host.get("ai_local_session_id")
+                    self.assertTrue(str(fork1_id).startswith("fork_"))
+                    self.assertNotIn("Forked session", out1.getvalue())
+                    self.assertIn("Branch reply 1", out1.getvalue())
+                    self.assertIn("FORK_FROM=local_basefork111122", err1.getvalue())
+                    self.assertIn(f"FORK_ID={fork1_id}", err1.getvalue())
+                    self.assertNotIn("SESSION_ID=", err1.getvalue())
+
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        vm1.dictate("ai: Fork step two")
+                finally:
+                    d1 = vm1.host.get("diagnostic_log")
+                    if d1 is not None:
+                        d1.close()
+
+            contents1 = [m.get("content") for m in calls1[0]]
+            self.assertIn("Template rule: answer briefly", contents1)
+            self.assertTrue(any("Fork step one" in str(c) for c in contents1))
+            self.assertTrue(any("Fork step two" in str(m.get("content")) for m in calls1[1]))
+
+            # 2. Parent later turn must NOT bleed into fork_1
+            calls_parent = []
+            with patch.dict(os.environ, env_vars), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Parent later reply", calls_parent)):
+                vm_p = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm_p.dictate(init_code)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        vm_p.dictate('s" local_basefork111122" (ai-use) ai: Parent later turn')
+                finally:
+                    dp = vm_p.host.get("diagnostic_log")
+                    if dp is not None:
+                        dp.close()
+
+            # 3. Pointer-only verification in SQLite
+            check_logger = DiagnosticLog(db_path, environment=env)
+            try:
+                parent_turns = check_logger.connection.execute(
+                    "SELECT COUNT(*) AS c FROM turns WHERE remote_session_id = 'local_basefork111122'"
+                ).fetchone()["c"]
+                self.assertEqual(parent_turns, 2)
+                fork1_turns = check_logger.connection.execute(
+                    "SELECT metadata_json FROM turns WHERE remote_session_id = ?",
+                    (fork1_id,),
+                ).fetchall()
+                self.assertEqual(len(fork1_turns), 2)
+                meta1 = json.loads(fork1_turns[0]["metadata_json"])
+                self.assertEqual(meta1.get("kind"), "fork")
+                self.assertEqual(meta1.get("forked_from"), "local_basefork111122")
+            finally:
+                check_logger.close()
+
+            # 4. Resume fork_1 in fresh VM, check ai-sessions, ai-status, with-timeline, no-arg ai-fork
+            calls_resume = []
+            out_res, err_res = io.StringIO(), io.StringIO()
+            with patch.dict(os.environ, env_vars), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Resumed fork reply", calls_resume)):
+                vm2 = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm2.dictate(init_code)
+                vm2.host["headless"] = False
+                vm2.host["argv"] = ["-e", f's" {fork1_id}" (ai-use) ai: Fork step three']
+                try:
+                    with contextlib.redirect_stdout(out_res), contextlib.redirect_stderr(err_res):
+                        vm2.dictate("?cli")
+                    resumed_contents = [m.get("content") for m in calls_resume[0]]
+                    self.assertIn("Template rule: answer briefly", resumed_contents)
+                    self.assertTrue(any("Fork step one" in str(c) for c in resumed_contents))
+                    self.assertTrue(any("Fork step two" in str(c) for c in resumed_contents))
+                    self.assertFalse(any("Parent later turn" in str(c) for c in resumed_contents))
+                    self.assertIn(f"FORK_ID={fork1_id}", err_res.getvalue())
+                    self.assertIn("FORK_FROM=local_basefork111122", err_res.getvalue())
+
+                    vm2.dictate("(ai-sessions)")
+                    listed_ids = [r["session_id"] for r in vm2.pop()["local"]]
+                    self.assertEqual(listed_ids, ["local_basefork111122"])
+
+                    out_status = io.StringIO()
+                    with contextlib.redirect_stdout(out_status):
+                        vm2.dictate("ai-status")
+                    self.assertIn("Forked from: local_basefork111122", out_status.getvalue())
+
+                    vm2.dictate("with-timeline ai-context stringify")
+                    tl_ctx = json.loads(vm2.pop())
+                    self.assertEqual(tl_ctx["session_id"], fork1_id)
+                    tl_texts = [str(it.get("content", "")) for it in tl_ctx["items"]]
+                    self.assertTrue(any("Template rule: answer briefly" in t for t in tl_texts))
+                    self.assertTrue(any("Fork step three" in t for t in tl_texts))
+
+                    out_f2 = io.StringIO()
+                    with contextlib.redirect_stdout(out_f2):
+                        vm2.dictate("ai-fork ai: Fork2 step one")
+                    fork2_id = vm2.host.get("ai_local_session_id")
+                    self.assertTrue(str(fork2_id).startswith("fork_"))
+                    self.assertNotEqual(fork2_id, fork1_id)
+                    self.assertIn(f"[{fork1_id}] -> [{fork2_id}]", out_f2.getvalue())
+                    self.assertTrue(any("Fork2 step one" in str(m.get("content")) for m in calls_resume[1]))
+                finally:
+                    d2 = vm2.host.get("diagnostic_log")
+                    if d2 is not None:
+                        d2.close()
+
+            # 5. Forking a Stateful remote sess_* switches to local Stateless fork_*
+            calls_remote_fork = []
+            with patch.dict(os.environ, env_vars), \
+                 patch.object(ai, "get_ai_session_context", return_value={
+                     "mode": "stateful",
+                     "session_id": "sess_remote_1234",
+                     "items": [
+                         {"type": "message", "role": "user", "content": "Remote seed prompt"},
+                         {"type": "message", "role": "assistant", "content": "Remote seed reply"},
+                     ],
+                 }), \
+                 patch.object(ai, "_session_title", return_value="Remote Seed"), \
+                 patch.object(ai, "_http_chat_stream", side_effect=make_fake_stream("Local branch from remote", calls_remote_fork)):
+                vm_r = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm_r.dictate(init_code)
+                vm_r.host["ai_active_session_id"] = "sess_remote_1234"
+                try:
+                    out_rf = io.StringIO()
+                    with contextlib.redirect_stdout(out_rf):
+                        vm_r.dictate("ai-fork ai: Continue locally")
+                    rf_id = vm_r.host.get("ai_local_session_id")
+                    self.assertTrue(str(rf_id).startswith("fork_"))
+                    self.assertIsNone(vm_r.host.get("ai_active_session_id"))
+                    self.assertEqual(vm_r.host.get("ai_forked_from"), "sess_remote_1234")
+                    self.assertIn("[sess_remote_1234] ->", out_rf.getvalue())
+                    rf_contents = [m.get("content") for m in calls_remote_fork[0]]
+                    self.assertIn("Remote seed prompt", rf_contents)
+                    self.assertIn("Remote seed reply", rf_contents)
+                    self.assertTrue(any("Continue locally" in str(c) for c in rf_contents))
+                finally:
+                    dr = vm_r.host.get("diagnostic_log")
+                    if dr is not None:
+                        dr.close()
 
     def test_config_yaml_tmp_dir_and_verbose_logging(self):
         import ai

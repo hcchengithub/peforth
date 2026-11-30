@@ -154,7 +154,7 @@ f -e ai: Tell me a joke.
 f -e ai-use local_... aside: Why is that funny?
 ```
 
-When `-e` runs an AI turn, `stderr` outputs `SESSION_ID=<id>` for mainstream turns (`local_<id>` or `sess_<id>`), or `ASIDE_FROM=<id>` and `ASIDE_ID=aside_<id>` for aside turns. For quiet batch scripts, prepend `: nokia2 ; s" local_..." (ai-use)`.
+When `-e` runs an AI turn, `stderr` outputs `SESSION_ID=<id>` for mainstream turns (`local_<id>` or `sess_<id>`), `ASIDE_FROM=<id>` and `ASIDE_ID=aside_<id>` for aside turns, or `FORK_FROM=<id>` and `FORK_ID=fork_<id>` for forked branches (`ai-fork` / `(ai-fork)`). For quiet batch scripts, prepend `: nokia2 ; s" local_..." (ai-use)` (or `(ai-fork)` for multi-turn branches).
 
 To exit peforth:
 ```text

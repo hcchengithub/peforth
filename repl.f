@@ -321,8 +321,8 @@ Options:
                        f -e ai-use local_... aside: Why is that funny?
 
 When -e runs an AI turn, stderr prints SESSION_ID=<id> for mainstream turns
-(local_<id> or remote sess_<id>), or ASIDE_FROM=<id> (when borrowed from a
-session) and ASIDE_ID=aside_<id> for aside turns.
+(local_<id> or remote sess_<id>), ASIDE_FROM=<id> and ASIDE_ID=aside_<id>
+for aside turns, or FORK_FROM=<id> and FORK_ID=fork_<id> for forked branches.
 
 With no source argument, the REPL starts. Loaded files run in order before -e.
 Put -i before -e when you want to continue interactively; all tokens after -e
@@ -372,6 +372,8 @@ belong to that Forth input.""", file=file)
 
     vm.host.pop("ai_last_turn_session_id", None)
     vm.host.pop("ai_last_aside_from", None)
+    vm.host.pop("ai_last_fork_from", None)
+    vm.host.pop("ai_last_fork_created", None)
 
     for path in load_files:
         if not os.path.isfile(path):
@@ -398,8 +400,18 @@ belong to that Forth input.""", file=file)
                 if aside_from:
                     print(f"ASIDE_FROM={aside_from}", file=sys.stderr)
                 print(f"ASIDE_ID={last_sid}", file=sys.stderr)
+            elif last_sid.startswith("fork_"):
+                fork_from = vm.host.get("ai_last_fork_from")
+                if fork_from:
+                    print(f"FORK_FROM={fork_from}", file=sys.stderr)
+                print(f"FORK_ID={last_sid}", file=sys.stderr)
             elif not last_sid.startswith("subagent_"):
                 print(f"SESSION_ID={last_sid}", file=sys.stderr)
+        elif vm.host.get("ai_last_fork_created"):
+            fork_from = vm.host.get("ai_last_fork_from")
+            if fork_from:
+                print(f"FORK_FROM={fork_from}", file=sys.stderr)
+            print(f"FORK_ID={vm.host['ai_last_fork_created']}", file=sys.stderr)
         if interactive:
             yield from vm.call(vm.tick("repl"))
         return
