@@ -328,6 +328,9 @@ last :: safe=True
     > if nokia2 then
     ; immediate
     // ( <prompt> -- ) Ask an off-the-record aside question using current context without modifying the session; supports with-* prefixes.
+    /// Borrows a read-only copy of the current session context without appending to or altering session history.
+    /// Primarily used to reuse an existing session as a fixed context/template for running batch programs
+    /// (e.g., `f -e s" <session_id>" (ai-use) aside: <prompt>`).
 ' aside: :: nokia2_after_seconds=30
 last :: safe=True
 
@@ -358,6 +361,8 @@ last :: safe=True
     > if nokia2 then
     ; immediate
     // ( <prompt> -- ) Stream prompt to an isolated one-shot Sub-agent; supports with-* prefixes.
+    /// Runs in complete isolation: neither reads prior conversation history nor modifies the current session context.
+    /// Primarily used to execute standalone AI tasks inside Forth words (use `(subagent)` to capture the reply on the stack).
 ' subagent: :: nokia2_after_seconds=30
 last :: safe=True
 
