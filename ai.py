@@ -2712,7 +2712,12 @@ def resolve_local_session_id(selector, *, vm=None, logger=None) -> tuple[str, st
             raise RuntimeError("No diagnostic logging database found.")
     try:
         rows = (vm.host.get("ai_local_session_rows") if (vm is not None and hasattr(vm, "host")) else None) or []
-        all_rows = logger.list_local_sessions(limit=200)
+        all_rows = logger.list_local_sessions()
+        fork_ids = (
+            logger.list_fork_session_ids()
+            if isinstance(selector, str) and selector.startswith("fork_")
+            else []
+        )
     finally:
         if close_logger:
             logger.close()
@@ -2731,7 +2736,6 @@ def resolve_local_session_id(selector, *, vm=None, logger=None) -> tuple[str, st
 
     if isinstance(selector, str) and selector:
         if selector.startswith("fork_"):
-            fork_ids = logger.list_fork_session_ids(limit=200)
             exact = [fid for fid in fork_ids if fid == selector]
             if len(exact) == 1:
                 return exact[0], _short_id(exact[0])
@@ -2784,7 +2788,7 @@ def get_local_session_details(selector, *, vm=None) -> dict:
             if matched_idx is not None:
                 label = str(len(remote_rows) + matched_idx)
             else:
-                all_rows = logger.list_local_sessions(limit=200)
+                all_rows = logger.list_local_sessions()
                 matched_idx = next((i for i, r in enumerate(all_rows, 1) if r.get("session_id") == session_id), None)
                 if matched_idx is not None:
                     label = str(len(remote_rows) + matched_idx)
@@ -3279,8 +3283,8 @@ def get_ai_session_context(vm, selector) -> dict:
             logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
             if logger is not None:
                 try:
-                    all_local = logger.list_local_sessions(limit=200)
-                    fork_ids = logger.list_fork_session_ids(limit=200) if hasattr(logger, "list_fork_session_ids") else []
+                    all_local = logger.list_local_sessions()
+                    fork_ids = logger.list_fork_session_ids() if hasattr(logger, "list_fork_session_ids") else []
                     if isinstance(selector, str) and (
                         any(r["session_id"] == selector or _short_id(r["session_id"]) == selector for r in all_local)
                         or any(fid == selector or _short_id(fid) == selector for fid in fork_ids)

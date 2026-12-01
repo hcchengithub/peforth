@@ -538,10 +538,9 @@ class DiagnosticLog:
                 }
         return None
 
-    def list_fork_session_ids(self, *, limit: int = 200) -> list[str]:
+    def list_fork_session_ids(self, *, limit: int | None = None) -> list[str]:
         """List distinct fork_* session IDs ordered newest-first."""
-        rows = self.connection.execute(
-            """
+        sql = """
             SELECT session_id, MAX(ts) AS last_ts
             FROM (
                 SELECT remote_session_id AS session_id, COALESCE(ended_at, started_at) AS ts
@@ -554,10 +553,12 @@ class DiagnosticLog:
             )
             GROUP BY session_id
             ORDER BY last_ts DESC, session_id DESC
-            LIMIT ?
-            """,
-            (max(1, int(limit)),),
-        ).fetchall()
+        """
+        params: tuple = ()
+        if limit is not None:
+            sql += "\n            LIMIT ?"
+            params = (max(1, int(limit)),)
+        rows = self.connection.execute(sql, params).fetchall()
         return [str(r["session_id"]) for r in rows if r["session_id"]]
 
     def get_latest_turn_id(self, session_id: str) -> str | None:

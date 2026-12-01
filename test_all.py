@@ -3674,6 +3674,48 @@ class TestLocalSessionRecall(unittest.TestCase):
                 remaining = vm.pop()["local"]
                 self.assertEqual([r["session_id"] for r in remaining], ["local_keep111122223333"])
 
+    def test_resolve_and_cleanup_local_session_past_200_and_fork_id(self):
+        import ai
+        from diagnostic_log import DiagnosticLog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            db_path = cfg_dir / "db" / "ai-diagnostics.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            logger = DiagnosticLog(db_path, environment=env)
+            try:
+                rid = logger.start_runtime(source_path="test.py", runtime_path=tmpdir, runtime_version="3.13")
+                p = logger.store_content("prompt", "hi")
+                for i in range(1, 206):
+                    sid = f"local_{i:016d}"
+                    t = logger.start_turn(rid, prompt_content_id=p, remote_session_id=sid)
+                    logger.finish_turn(t, output_text="ok", output_status="complete", status="completed")
+                tf = logger.start_turn(rid, prompt_content_id=p, remote_session_id="fork_0000000000000001")
+                logger.finish_turn(tf, output_text="fork ok", output_status="complete", status="completed")
+            finally:
+                logger.close()
+
+            vm = VM({"headless": True, "__file__dir__": str(HERE)})
+            vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}):
+                oldest_sid = "local_0000000000000001"
+                all_rows = ai.list_local_diagnostic_sessions(vm)
+                self.assertEqual(len(all_rows), 205)
+                rank = next(i for i, r in enumerate(all_rows, 1) if r["session_id"] == oldest_sid)
+                self.assertGreater(rank, 200)
+
+                resolved_sid, _ = ai.resolve_local_session_id(oldest_sid, vm=vm)
+                self.assertEqual(resolved_sid, oldest_sid)
+
+                resolved_fork, _ = ai.resolve_local_session_id("fork_0000000000000001", vm=vm)
+                self.assertEqual(resolved_fork, "fork_0000000000000001")
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    vm.dictate(f's" {oldest_sid}" (ai-cleanup)')
+                remaining = ai.list_local_diagnostic_sessions(vm)
+                self.assertEqual(len(remaining), 204)
+                self.assertNotIn(oldest_sid, [r["session_id"] for r in remaining])
+
     def test_ai_sessions_optional_count_limit(self):
         from diagnostic_log import DiagnosticLog
         from projectk import KernelError
