@@ -601,6 +601,7 @@ code (pwsh)
         )
         exit_code = os.waitstatus_to_exitcode(status)
     else:
+        import codecs
         import subprocess
         import sys
 
@@ -609,17 +610,24 @@ code (pwsh)
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:
             chunk = proc.stdout.read(1024)
             if not chunk:
                 break
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
+            text = decoder.decode(chunk)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
             room = max(0, output_limit - len(captured))
             if room:
                 captured.extend(chunk[:room])
             if len(chunk) > room:
                 truncated[0] = True
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            sys.stdout.write(tail)
+            sys.stdout.flush()
         proc.wait()
         exit_code = proc.returncode
 
@@ -690,6 +698,7 @@ code (bash)
         )
         exit_code = os.waitstatus_to_exitcode(status)
     else:
+        import codecs
         import subprocess
         import sys
 
@@ -702,17 +711,24 @@ code (bash)
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:
             chunk = proc.stdout.read(1024)
             if not chunk:
                 break
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
+            text = decoder.decode(chunk)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
             room = max(0, output_limit - len(captured))
             if room:
                 captured.extend(chunk[:room])
             if len(chunk) > room:
                 truncated[0] = True
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            sys.stdout.write(tail)
+            sys.stdout.flush()
         proc.wait()
         exit_code = proc.returncode
 
@@ -785,6 +801,7 @@ code (sudo)
         )
         exit_code = os.waitstatus_to_exitcode(status)
     else:
+        import codecs
         import subprocess
         import sys
 
@@ -797,17 +814,24 @@ code (sudo)
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:
             chunk = proc.stdout.read(1024)
             if not chunk:
                 break
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
+            text = decoder.decode(chunk)
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
             room = max(0, output_limit - len(captured))
             if room:
                 captured.extend(chunk[:room])
             if len(chunk) > room:
                 truncated[0] = True
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            sys.stdout.write(tail)
+            sys.stdout.flush()
         proc.wait()
         exit_code = proc.returncode
 

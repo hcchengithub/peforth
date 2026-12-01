@@ -1561,29 +1561,42 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
 
 
 class _TeeByteBuffer:
-    """Mirror raw byte writes (e.g. sys.stdout.buffer.write) to both target.buffer and TeeOutput text buffer."""
+    """Mirror raw byte writes (e.g. sys.stdout.buffer.write) safely via incremental UTF-8 decoding."""
     def __init__(self, tee_output, target_buffer):
+        import codecs
         self._tee = tee_output
         self._target_buffer = target_buffer
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def write(self, data):
-        if isinstance(data, (bytes, bytearray, memoryview)):
+        if isinstance(data, memoryview):
+            raw = data.tobytes()
+        elif isinstance(data, (bytes, bytearray)):
             raw = bytes(data)
+        else:
+            return self._tee.write(str(data))
+        text = self._decoder.decode(raw)
+        if text:
             if self._target_buffer is not None:
                 try:
-                    self._target_buffer.write(raw)
+                    self._target_buffer.write(text.encode("utf-8"))
                     self._target_buffer.flush()
                 except Exception:
                     pass
-            text = raw.decode("utf-8", errors="replace")
-            io.StringIO.write(self._tee, text)
-            return len(raw)
-        return self._tee.write(str(data))
+                io.StringIO.write(self._tee, text)
+            else:
+                self._tee.write(text)
+        return len(raw)
 
     def flush(self):
         if self._target_buffer is not None:
             try:
                 self._target_buffer.flush()
+            except Exception:
+                pass
+        else:
+            try:
+                self._tee.target.flush()
             except Exception:
                 pass
 
