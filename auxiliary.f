@@ -20,6 +20,19 @@ code stringify
     // ( object -- pretty-string ) Convert a Python or JSON object to indented string.
     last :: safe=True
 
+code json>
+    import json
+    raw = vm.pop()
+    if not isinstance(raw, str):
+        raise KernelError("json> expects a JSON string on TOS.")
+    try:
+        vm.push(json.loads(raw))
+    except Exception as exc:
+        raise KernelError(f"json>: invalid JSON string: {exc}") from exc
+    end-code
+    // ( json-str -- obj ) Parse a JSON string into a Python dict/list/value on TOS.
+    last :: safe=True
+
 code clipboard!
     import os
     import time
