@@ -1109,9 +1109,19 @@ code ai-distill
     // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
     last :: safe=True
 
+code (format-ai-alias-prompt)
+    import ai
+    profile_key = vm.pop()
+    prompt = vm.pop()
+    vm.push(ai.format_alias_turn_prompt(vm, profile_key, prompt))
+    end-code
+    // ( prompt profile-key -- formatted-prompt ) Prepend one-shot model identity note.
+    last :: safe=True
+
 : (ai-alias-exec) ( profile-key -- )
-    py: vm.host.setdefault("ai_pending_turn_options",{})["model"]=vm.pop()
+    dup py: vm.host.setdefault("ai_pending_turn_options",{})["model"]=vm.pop()
     "" word
+    swap (format-ai-alias-prompt)
     (ai-monotonic-time) >t
     true (ai)
     (ai-monotonic-time) t> -

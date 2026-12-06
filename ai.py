@@ -1609,6 +1609,25 @@ def get_first_single_token_alias_profiles(vm=None) -> list[tuple[str, str]]:
     return results
 
 
+def format_alias_turn_prompt(vm, profile_key: str, prompt: str) -> str:
+    """Prepend a brief one-shot model identity note to a switched-model turn prompt."""
+    provider, model = "Provider", profile_key
+    try:
+        cfg = load_providers_config(vm)
+        profiles = cfg.get("stateless", {}).get("profiles") if isinstance(cfg.get("stateless"), dict) else None
+        if not isinstance(profiles, dict):
+            profiles = cfg.get("profiles") if isinstance(cfg, dict) else None
+        prof = profiles.get(profile_key) if isinstance(profiles, dict) else None
+        if isinstance(prof, dict):
+            provider = prof.get("provider") or provider
+            model = prof.get("model") or model
+    except Exception:
+        pass
+    intro = f"[One-shot model switch: you are responding for this single turn as {provider} | {model} (profile: {profile_key}).]"
+    text = (prompt or "").strip()
+    return f"{intro}\n\n{text}" if text else intro
+
+
 class _TeeByteBuffer:
     """Mirror raw byte writes (e.g. sys.stdout.buffer.write) safely via incremental UTF-8 decoding."""
     def __init__(self, tee_output, target_buffer):

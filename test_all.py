@@ -1333,6 +1333,7 @@ stateless:
                 self.assertEqual(vm.words["sol:"].body, ["columbus-gpt-6-sol"])
 
                 seen_models = []
+                seen_prompts = []
 
                 class FakeSSE:
                     status = 200
@@ -1346,6 +1347,8 @@ stateless:
 
                 def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
                     seen_models.append(model)
+                    user_msgs = [m.get("content", "") for m in messages if m.get("role") == "user"]
+                    seen_prompts.append(user_msgs[-1] if user_msgs else "")
                     return FakeSSE()
 
                 with patch.object(ai, "_http_chat_stream", side_effect=fake_stream), \
@@ -1354,6 +1357,9 @@ stateless:
                     vm.dictate("ai: back to default")
 
                 self.assertEqual(seen_models, ["gpt-6-sol", "gpt-6-luna"])
+                self.assertIn("Columbus | gpt-6-sol (profile: columbus-gpt-6-sol)", seen_prompts[0])
+                self.assertIn("solve this hard task", seen_prompts[0])
+                self.assertNotIn("One-shot model switch", seen_prompts[1])
                 self.assertNotIn("ai_pending_turn_options", vm.host)
 
     def test_chat_mode_natural_language_provider_switch(self):
