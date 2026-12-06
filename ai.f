@@ -1109,3 +1109,45 @@ code ai-distill
     // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
     last :: safe=True
 
+: (ai-alias-exec) ( profile-key -- )
+    py: vm.host.setdefault("ai_pending_turn_options",{})["model"]=vm.pop()
+    "" word
+    (ai-monotonic-time) >t
+    true (ai)
+    (ai-monotonic-time) t> -
+    [ ' ai: :> nokia2_after_seconds ] literal
+    > if nokia2 then
+    ;
+    // ( profile-key -- ) Run one AI turn with profile-key overriding only this turn's model.
+    last :: safe=True
+
+: (define-ai-alias) ( profile-key <name:> -- )
+    create ,
+    does> ( -- )
+    @ (ai-alias-exec)
+    ;
+    // ( profile-key <name:> -- ) CREATE...DOES> factory defining a single-turn AI alias word.
+    last :: safe=True
+
+code (register-ai-aliases)
+    import ai
+    registered = set()
+    for word_name, profile_key in ai.get_first_single_token_alias_profiles(vm):
+        if word_name in vm.words:
+            continue
+        vm.push(profile_key)
+        vm.dictate(f"(define-ai-alias) {word_name}")
+        w = vm.words.get(word_name)
+        if w is not None:
+            w.immediate = True
+            w.safe = True
+            w.help = "( <prompt> -- )"
+            w.comment = f"Single-turn AI alias for profile '{profile_key}'."
+        registered.add(word_name)
+    vm.host["ai_alias_words"] = registered
+    end-code
+    // ( -- ) Define single-turn Forth words from providers.yaml first single-token aliases.
+    last :: safe=True
+
+(register-ai-aliases)
+

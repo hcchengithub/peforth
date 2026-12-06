@@ -1560,6 +1560,55 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
     return True, f"[AI] Switched Stateless provider to {active.get('provider')} | {active.get('model')}{reasoning_str}."
 
 
+_RESERVED_AI_ALIAS_WORDS = frozenset({
+    "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
+    "herdr:", "HERDR:", "clkk:", "nn:", "ib:", "rc:", "tr:",
+    "ibdb:", "hubble2:", "rerank:",
+})
+
+
+def get_first_single_token_alias_profiles(vm=None) -> list[tuple[str, str]]:
+    """Return [(word_name, profile_key), ...] from each profile's first single-token alias."""
+    yaml_path = get_providers_yaml_path(vm)
+    if yaml_path is None:
+        return []
+    try:
+        cfg = load_providers_config(vm)
+    except Exception:
+        return []
+    profiles = None
+    if isinstance(cfg, dict):
+        if isinstance(cfg.get("stateless"), dict):
+            profiles = cfg["stateless"].get("profiles")
+        if not isinstance(profiles, dict):
+            profiles = cfg.get("profiles")
+    if not isinstance(profiles, dict):
+        return []
+
+    seen: set[str] = set()
+    results: list[tuple[str, str]] = []
+    for profile_key, prof in profiles.items():
+        if not isinstance(prof, dict):
+            continue
+        aliases = prof.get("aliases")
+        if not isinstance(aliases, list) or not aliases:
+            continue
+        first = aliases[0]
+        if not isinstance(first, str):
+            continue
+        alias_clean = first.strip()
+        if not alias_clean or any(ch.isspace() for ch in alias_clean):
+            continue
+        word_name = alias_clean.lower()
+        if not word_name.endswith(":"):
+            word_name += ":"
+        if word_name in _RESERVED_AI_ALIAS_WORDS or word_name in seen:
+            continue
+        seen.add(word_name)
+        results.append((word_name, str(profile_key)))
+    return results
+
+
 class _TeeByteBuffer:
     """Mirror raw byte writes (e.g. sys.stdout.buffer.write) safely via incremental UTF-8 decoding."""
     def __init__(self, tee_output, target_buffer):

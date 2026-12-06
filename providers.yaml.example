@@ -19,7 +19,7 @@ stateless:
       model: "gpt-6-luna"
       reasoning: "none"
       api_key_env: "OPENAI_API_KEY"
-      aliases: ["gpt 6 luna", "luna", "openai"]
+      aliases: ["luna", "openai gpt 6 luna"]
 
     openai-gpt-6.1-terra:
       provider: "OpenAI"
@@ -27,7 +27,7 @@ stateless:
       model: "gpt-6.1-terra"
       reasoning: "medium"
       api_key_env: "OPENAI_API_KEY"
-      aliases: ["gpt 6.1 terra", "terra"]
+      aliases: ["terra", "openai gpt 6.1 terra"]
 
     google-gemini-3.8-flash:
       provider: "Google"
@@ -35,7 +35,7 @@ stateless:
       model: "gemini-3.8-flash"
       reasoning: "Medium"
       api_key_env: "GEMINI_API_KEY"
-      aliases: ["Gemini 3.8 Flash", "gemini-flash", "gemini", "google"]
+      aliases: ["gemini", "google gemini 3.8 flash"]
 
     # Example of a company-hosted or custom OpenAI-compatible proxy:
     # my-custom-model:

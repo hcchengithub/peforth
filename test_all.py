@@ -1264,6 +1264,98 @@ stateless:
         self.assertEqual(parsed["stateless"]["profiles"]["custom-proxy-model"]["provider"], "CustomProxy")
         self.assertEqual(parsed["stateless"]["profiles"]["custom-proxy-model"]["aliases"], ["custom proxy", "custom"])
 
+    def test_provider_alias_forth_words_single_turn_override(self):
+        import ai
+        import contextlib
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            cfg_dir = Path(tmpdir) / ".peforth"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "config.yaml").write_text('logging:\n  level: "disabled"\n', encoding="utf-8")
+            (cfg_dir / ".env").write_text("COLUMBUS_API_KEY=test-key\nOPENAI_API_KEY=test-key\n", encoding="utf-8")
+            (cfg_dir / "providers.yaml").write_text(
+                'stateful:\n'
+                '  provider: "OpenAI"\n'
+                '  endpoint: "https://api.openai.com/v1"\n'
+                '  model: "gpt-6-luna"\n'
+                '  api_key_env: "OPENAI_API_KEY"\n'
+                'stateless:\n'
+                '  default_profile: "columbus-gpt-6-luna"\n'
+                '  profiles:\n'
+                '    columbus-gpt-6-luna:\n'
+                '      provider: "Columbus"\n'
+                '      endpoint: "https://chatlkk.wistron.com:4000/v1"\n'
+                '      model: "gpt-6-luna"\n'
+                '      reasoning: "none"\n'
+                '      api_key_env: "COLUMBUS_API_KEY"\n'
+                '      aliases: ["luna", "l"]\n'
+                '    columbus-gpt-6-sol:\n'
+                '      provider: "Columbus"\n'
+                '      endpoint: "https://chatlkk.wistron.com:4000/v1"\n'
+                '      model: "gpt-6-sol"\n'
+                '      reasoning: "none"\n'
+                '      api_key_env: "COLUMBUS_API_KEY"\n'
+                '      aliases: ["Sol", "sol-alt"]\n'
+                '    openai-gpt-6-luna:\n'
+                '      provider: "OpenAI"\n'
+                '      endpoint: "https://api.openai.com/v1"\n'
+                '      model: "gpt-6-luna"\n'
+                '      reasoning: "none"\n'
+                '      api_key_env: "OPENAI_API_KEY"\n'
+                '      aliases: ["openai gpt 6 luna", "oai"]\n'
+                '    reserved-collision:\n'
+                '      provider: "OpenAI"\n'
+                '      endpoint: "https://api.openai.com/v1"\n'
+                '      model: "gpt-4o"\n'
+                '      reasoning: "none"\n'
+                '      api_key_env: "OPENAI_API_KEY"\n'
+                '      aliases: ["ai"]\n',
+                encoding="utf-8",
+            )
+
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "COLUMBUS_API_KEY": "test-key"}), \
+                 patch.object(ai, "get_providers_yaml_path", return_value=cfg_dir / "providers.yaml"):
+                pairs = ai.get_first_single_token_alias_profiles()
+                self.assertEqual(
+                    pairs,
+                    [("luna:", "columbus-gpt-6-luna"), ("sol:", "columbus-gpt-6-sol")],
+                )
+
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                self.assertIn("sol:", vm.words)
+                self.assertIn("luna:", vm.words)
+                self.assertNotIn("oai:", vm.words)
+                self.assertTrue(vm.words["sol:"].immediate)
+                self.assertTrue(getattr(vm.words["sol:"], "safe", False))
+                self.assertEqual(vm.words["sol:"].body, ["columbus-gpt-6-sol"])
+
+                seen_models = []
+
+                class FakeSSE:
+                    status = 200
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        pass
+                    def __iter__(self):
+                        yield b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
+                        yield b"data: [DONE]\n\n"
+
+                def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+                    seen_models.append(model)
+                    return FakeSSE()
+
+                with patch.object(ai, "_http_chat_stream", side_effect=fake_stream), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    vm.dictate("sol: solve this hard task")
+                    vm.dictate("ai: back to default")
+
+                self.assertEqual(seen_models, ["gpt-6-sol", "gpt-6-luna"])
+                self.assertNotIn("ai_pending_turn_options", vm.host)
+
     def test_chat_mode_natural_language_provider_switch(self):
         import unittest.mock
         import ai
