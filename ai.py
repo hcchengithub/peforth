@@ -1560,6 +1560,55 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
     return True, f"[AI] Switched Stateless provider to {active.get('provider')} | {active.get('model')}{reasoning_str}."
 
 
+_RESERVED_AI_ALIAS_WORDS = frozenset({
+    "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
+    "herdr:", "HERDR:", "ai-cleanup:", "py:", "py::",
+})
+
+
+def get_first_single_token_alias_profiles(vm=None) -> list[tuple[str, str]]:
+    """Return [(word_name, profile_key), ...] from each profile's first single-token alias."""
+    yaml_path = get_providers_yaml_path(vm)
+    if yaml_path is None:
+        return []
+    try:
+        cfg = load_providers_config(vm)
+    except Exception:
+        return []
+    profiles = None
+    if isinstance(cfg, dict):
+        stateless = cfg.get("stateless")
+        if isinstance(stateless, dict) and isinstance(stateless.get("profiles"), dict):
+            profiles = stateless["profiles"]
+        elif isinstance(cfg.get("profiles"), dict):
+            profiles = cfg["profiles"]
+    if not isinstance(profiles, dict):
+        return []
+
+    seen: set[str] = set()
+    results: list[tuple[str, str]] = []
+    for profile_key, prof in profiles.items():
+        if not isinstance(prof, dict):
+            continue
+        aliases = prof.get("aliases")
+        if not isinstance(aliases, list) or not aliases:
+            continue
+        first = aliases[0]
+        if not isinstance(first, str):
+            continue
+        alias_clean = first.strip()
+        if not alias_clean or any(ch.isspace() for ch in alias_clean):
+            continue
+        word_name = alias_clean.lower()
+        if not word_name.endswith(":"):
+            word_name += ":"
+        if word_name in _RESERVED_AI_ALIAS_WORDS or word_name in seen:
+            continue
+        seen.add(word_name)
+        results.append((word_name, str(profile_key)))
+    return results
+
+
 class _TeeByteBuffer:
     """Mirror raw byte writes (e.g. sys.stdout.buffer.write) safely via incremental UTF-8 decoding."""
     def __init__(self, tee_output, target_buffer):
@@ -2933,6 +2982,8 @@ def reconstruct_local_session_timeline(session_id: str, *, vm=None) -> list[dict
             u_msg = {"role": "user", "content": prompt_text}
             if turn_start_ts:
                 u_msg["timestamp"] = turn_start_ts
+            if turn_meta.get("turn_context_note"):
+                u_msg["turn_context_note"] = turn_meta["turn_context_note"]
             messages.append(u_msg)
 
         turn_events = events_by_turn.get(tid, [])
@@ -5171,6 +5222,83 @@ def ai_turn(vm, prompt, stream_response):
     )
 
 
+def _find_previous_completed_assistant_model(messages) -> tuple[bool, str | None, str | None]:
+    """Return (has_prior, provider, model) for the most recent completed assistant turn."""
+    if not messages:
+        return (False, None, None)
+    for m in reversed(messages):
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") != "assistant":
+            continue
+        if m.get("tool_calls"):
+            continue
+        prev_provider = (m.get("provider") or "").strip() or None
+        prev_model = (m.get("model") or "").strip() or None
+        return (True, prev_provider, prev_model)
+    return (False, None, None)
+
+
+def _build_model_switch_turn_context(
+    prev_info: tuple[bool, str | None, str | None],
+    curr_provider: str | None,
+    curr_model: str | None,
+    *,
+    is_one_shot: bool = False,
+) -> str | None:
+    """Build a concise transient turn-context note whenever the active model changes."""
+    has_prior, prev_provider, prev_model = prev_info
+    curr_p = (curr_provider or "").strip()
+    curr_m = (curr_model or "").strip()
+    curr_label = f"{curr_p} | {curr_m}" if curr_p else curr_m
+    suffix = " One-shot override; default model resumes on the next turn.]" if is_one_shot else "]"
+
+    if not has_prior:
+        if not is_one_shot:
+            return None
+        return f"[Turn context: previous assistant=unknown; current responding model={curr_label}.{suffix}"
+
+    if prev_model is None:
+        if not is_one_shot:
+            return None
+        return f"[Turn context: previous assistant=unknown; current responding model={curr_label}.{suffix}"
+
+    if (prev_provider or "", prev_model) == (curr_p, curr_m):
+        return None
+
+    prev_label = f"{prev_provider} | {prev_model}" if prev_provider else prev_model
+    return f"[Turn context: previous assistant={prev_label}; current responding model={curr_label}.{suffix}"
+
+
+def _attach_transient_turn_context(messages, user_msg_index: int | None, note: str | None):
+    """Return an outbound message list with a transient note attached to the current user message copy."""
+    if not note or user_msg_index is None or not (0 <= user_msg_index < len(messages)):
+        return messages
+    target = messages[user_msg_index]
+    if not isinstance(target, dict) or target.get("role") != "user":
+        return messages
+    outbound = list(messages)
+    user_copy = dict(target)
+    content = user_copy.get("content")
+    if isinstance(content, list):
+        parts = [dict(part) if isinstance(part, dict) else part for part in content]
+        attached = False
+        for part in parts:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text") or ""
+                part["text"] = f"{note}\n\n{text}" if text else note
+                attached = True
+                break
+        if not attached:
+            parts.insert(0, {"type": "text", "text": note})
+        user_copy["content"] = parts
+    else:
+        text = content if isinstance(content, str) else ("" if content is None else str(content))
+        user_copy["content"] = f"{note}\n\n{text}" if text else note
+    outbound[user_msg_index] = user_copy
+    return outbound
+
+
 def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subagent=False):
     """Core Stateless /chat/completions turn engine supporting both Mainstream and Sub-agent turns."""
     init_diagnostics(vm)
@@ -5237,6 +5365,23 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
     runtime_id = vm.host.get("diagnostic_runtime_id")
     parent_turn_id = vm.host.get("ai_current_turn_id")
     turn_id = None
+    if is_subagent or (isolated_session and not aside_mode):
+        prev_assistant_info = (False, None, None)
+        turn_context_note = None
+    else:
+        prior_source_msgs = (
+            (opts.get("aside_messages") if opts.get("aside_messages") is not None else vm.host.get("ai_messages"))
+            if aside_mode
+            else vm.host.get("ai_messages")
+        )
+        prev_assistant_info = _find_previous_completed_assistant_model(prior_source_msgs)
+        turn_context_note = _build_model_switch_turn_context(
+            prev_assistant_info,
+            p_name,
+            model,
+            is_one_shot=bool(opts.get("model")),
+        )
+
     if logger is not None and runtime_id is not None:
         try:
             prompt_cid = logger.store_content("prompt", prompt)
@@ -5255,6 +5400,8 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 turn_meta = {"kind": "aside", "model": model, "provider": p_name}
                 if aside_mode and aside_from:
                     turn_meta["aside_from"] = aside_from
+                if turn_context_note:
+                    turn_meta["turn_context_note"] = turn_context_note
                 meta_json = json.dumps(turn_meta, ensure_ascii=False)
             elif diag_session_id.startswith("fork_"):
                 turn_meta = {"kind": "fork", "model": model, "provider": p_name}
@@ -5264,12 +5411,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                     turn_meta["forked_up_to_turn_id"] = vm.host.get("ai_forked_up_to_turn_id")
                 if vm.host.get("ai_forked_at"):
                     turn_meta["forked_at"] = vm.host.get("ai_forked_at")
+                if turn_context_note:
+                    turn_meta["turn_context_note"] = turn_context_note
                 meta_json = json.dumps(turn_meta, ensure_ascii=False)
-            elif opts:
-                meta_json = json.dumps(
-                    {"kind": "mainstream", "model": model, "provider": p_name},
-                    ensure_ascii=False,
-                )
+            elif opts or turn_context_note:
+                turn_meta = {"kind": "mainstream", "model": model, "provider": p_name}
+                if turn_context_note:
+                    turn_meta["turn_context_note"] = turn_context_note
+                meta_json = json.dumps(turn_meta, ensure_ascii=False)
             else:
                 meta_json = None
 
@@ -5322,6 +5471,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         user_content = prompt
 
     turn_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    current_user_msg_index = None
     if aside_mode:
         import copy
         base_msgs = opts.get("aside_messages")
@@ -5335,17 +5485,20 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 messages[0] = {"role": "system", "content": system_instructions}
         else:
             messages = [{"role": "system", "content": system_instructions}]
+        current_user_msg_index = len(messages)
         messages.append({"role": "user", "content": user_content, "timestamp": turn_ts})
     elif isolated_session:
         messages = [
             {"role": "system", "content": system_instructions},
             {"role": "user", "content": user_content, "timestamp": turn_ts},
         ]
+        current_user_msg_index = 1
     else:
         messages = vm.host.setdefault("ai_messages", [
             {"role": "system", "content": system_instructions}
         ])
         messages = _sanitize_messages(messages)
+        current_user_msg_index = len(messages)
         messages.append({"role": "user", "content": user_content, "timestamp": turn_ts})
         vm.host["ai_messages"] = messages
 
@@ -5406,27 +5559,33 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         while True:
             t0 = time.monotonic()
             req_url = f"{base_url.rstrip('/')}/chat/completions"
+            req_payload = {"model": model}
+            if turn_context_note:
+                req_payload["turn_context_note"] = turn_context_note
             _log_event(vm, "http_request_started", turn_id=turn_id,
-                       http_method="POST", url=req_url, payload={"model": model})
+                       http_method="POST", url=req_url, payload=req_payload)
             try:
                 stream_timeout = _get_stream_timeout(vm)
+                outbound_messages = _attach_transient_turn_context(
+                    messages, current_user_msg_index, turn_context_note
+                )
                 if opts.get("reasoning") is not None:
                     try:
                         response = _http_chat_stream(
-                            base_url, api_key, model, messages, active_tools,
+                            base_url, api_key, model, outbound_messages, active_tools,
                             reasoning_effort=reasoning_effort,
                             timeout=stream_timeout,
                         )
                     except TypeError:
-                        response = _http_chat_stream(base_url, api_key, model, messages, active_tools)
+                        response = _http_chat_stream(base_url, api_key, model, outbound_messages, active_tools)
                 else:
                     try:
                         response = _http_chat_stream(
-                            base_url, api_key, model, messages, active_tools,
+                            base_url, api_key, model, outbound_messages, active_tools,
                             timeout=stream_timeout,
                         )
                     except TypeError:
-                        response = _http_chat_stream(base_url, api_key, model, messages, active_tools)
+                        response = _http_chat_stream(base_url, api_key, model, outbound_messages, active_tools)
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 http_status = getattr(response, "status", 200)
                 _log_event(vm, "http_response_received", turn_id=turn_id,

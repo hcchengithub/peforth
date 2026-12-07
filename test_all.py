@@ -1208,7 +1208,7 @@ vm.push(calc(a, b))
         with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
             buf_fail = io.StringIO()
             with contextlib.redirect_stdout(buf_fail):
-                self.vm.dictate("provider Gemini 3.8 Flash, Medium")
+                self.vm.dictate("provider google-gemini-3.8-flash, Medium")
             self.assertIn("[Provider Error]", buf_fail.getvalue())
             self.assertIn("GEMINI_API_KEY", buf_fail.getvalue())
 
@@ -1216,7 +1216,7 @@ vm.push(calc(a, b))
         with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key-gemini"}):
             buf_ok = io.StringIO()
             with contextlib.redirect_stdout(buf_ok):
-                self.vm.dictate("provider Gemini 3.8 Flash, Medium")
+                self.vm.dictate("provider google-gemini-3.8-flash, Medium")
             self.assertIn("[AI] Switched Stateless provider to Google | gemini-3.8-flash (Reasoning: Medium).", buf_ok.getvalue())
             info = ai.get_active_provider_info(self.vm)
             self.assertEqual(info["provider"], "Google")
@@ -1273,8 +1273,8 @@ stateless:
         vm.dictate((HERE / "repl.f").read_text(encoding="utf-8"))
 
         inputs = [
-            "切換到 Gemini 3.8 Flash，Medium",
-            "你把 AI 換成 Gemini 3.8 Flash",
+            "切換到 google-gemini-3.8-flash，Medium",
+            "你把 AI 換成 google-gemini-3.8-flash",
             "/bye"
         ]
         with unittest.mock.patch.dict("os.environ", {"GEMINI_API_KEY": "test-gemini-key"}), \
@@ -1286,6 +1286,337 @@ stateless:
             self.assertIn("Switched Stateless provider to Google | gemini-3.8-flash (Reasoning: Medium).", out.getvalue())
             info = ai.get_active_provider_info(vm)
             self.assertEqual(info["provider"], "Google")
+
+    def _write_test_stateless_providers(self, td_path):
+        p = Path(td_path) / "providers.yaml"
+        p.write_text(
+            'stateful:\n'
+            '  provider: "OpenAI"\n'
+            '  endpoint: "https://api.openai.com/v1"\n'
+            '  model: "gpt-6-luna"\n'
+            '  api_key_env: "OPENAI_API_KEY"\n'
+            'stateless:\n'
+            '  default_profile: "openai-gpt-6-luna"\n'
+            '  profiles:\n'
+            '    openai-gpt-6-luna:\n'
+            '      provider: "OpenAI"\n'
+            '      endpoint: "https://api.openai.com/v1"\n'
+            '      model: "gpt-6-luna"\n'
+            '      reasoning: "none"\n'
+            '      api_key_env: "OPENAI_API_KEY"\n'
+            '      aliases: ["luna", "openai"]\n'
+            '    openai-gpt-6.1-terra:\n'
+            '      provider: "OpenAI"\n'
+            '      endpoint: "https://api.openai.com/v1"\n'
+            '      model: "gpt-6.1-terra"\n'
+            '      reasoning: "medium"\n'
+            '      api_key_env: "OPENAI_API_KEY"\n'
+            '      aliases: ["terra"]\n'
+            '    google-gemini-3.8-flash:\n'
+            '      provider: "Google"\n'
+            '      endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/"\n'
+            '      model: "gemini-3.8-flash"\n'
+            '      reasoning: "medium"\n'
+            '      api_key_env: "GEMINI_API_KEY"\n'
+            '      aliases: ["gemini"]\n',
+            encoding="utf-8",
+        )
+        return p
+
+    def test_provider_alias_forth_words_single_turn_override(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as td:
+            prov_path = self._write_test_stateless_providers(td)
+            env = {
+                "OPENAI_API_KEY": "test-openai-key",
+                "GEMINI_API_KEY": "test-gemini-key",
+                "PEFORTH_AI_MODE": "stateless",
+            }
+            with patch.dict(os.environ, env), \
+                 patch.object(ai, "get_providers_yaml_path", return_value=prov_path):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+                seen_models = []
+                seen_prompts = []
+
+                class FakeSSE:
+                    status = 200
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        return None
+                    def __iter__(self):
+                        yield b'data: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
+                        yield b"data: [DONE]\n\n"
+
+                def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+                    seen_models.append(model)
+                    user_msgs = [m.get("content", "") for m in messages if m.get("role") == "user"]
+                    seen_prompts.append(user_msgs[-1] if user_msgs else "")
+                    return FakeSSE()
+
+                with patch.object(ai, "_http_chat_stream", side_effect=fake_stream), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    vm.dictate("terra: solve this hard task")
+                    vm.dictate("ai: back to default")
+
+                self.assertEqual(seen_models, ["gpt-6.1-terra", "gpt-6-luna"])
+                self.assertIn("previous assistant=unknown", seen_prompts[0])
+                self.assertIn("current responding model=OpenAI | gpt-6.1-terra", seen_prompts[0])
+                self.assertIn("One-shot override", seen_prompts[0])
+                self.assertTrue(seen_prompts[0].rstrip().endswith("solve this hard task"))
+                self.assertIn("previous assistant=OpenAI | gpt-6.1-terra", seen_prompts[1])
+                self.assertIn("current responding model=OpenAI | gpt-6-luna", seen_prompts[1])
+                self.assertNotIn("One-shot override", seen_prompts[1])
+                self.assertTrue(seen_prompts[1].rstrip().endswith("back to default"))
+                persisted_users = [m.get("content", "") for m in vm.host.get("ai_messages", []) if m.get("role") == "user"]
+                self.assertEqual([p.strip() for p in persisted_users], ["solve this hard task", "back to default"])
+                self.assertNotIn("ai_pending_turn_options", vm.host)
+
+    def test_uniform_model_switch_turn_context_and_cache_safety(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as td:
+            prov_path = self._write_test_stateless_providers(td)
+            diag_db = Path(td) / "diag.sqlite3"
+            env = {
+                "OPENAI_API_KEY": "test-openai-key",
+                "GEMINI_API_KEY": "test-gemini-key",
+                "PEFORTH_AI_MODE": "stateless",
+            }
+            with patch.dict(os.environ, env), \
+                 patch.object(ai, "get_providers_yaml_path", return_value=prov_path), \
+                 patch.object(ai, "_diagnostic_db_path", return_value=diag_db):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                try:
+                    vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+                    captured_calls = []
+
+                    class FakeTextSSE:
+                        status = 200
+                        def __init__(self, text):
+                            self._text = text
+                        def __enter__(self):
+                            return self
+                        def __exit__(self, *args):
+                            return None
+                        def __iter__(self):
+                            yield f'data: {{"choices": [{{"delta": {{"content": "{self._text}"}}}}]}}\n\n'.encode("utf-8")
+                            yield b"data: [DONE]\n\n"
+
+                    class FakeToolCallSSE:
+                        status = 200
+                        def __enter__(self):
+                            return self
+                        def __exit__(self, *args):
+                            return None
+                        def __iter__(self):
+                            payload = {
+                                "choices": [{
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": "call_switch_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "peforth_search_words",
+                                                "arguments": '{"query": "dup"}',
+                                            },
+                                        }]
+                                    }
+                                }]
+                            }
+                            yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+                            yield b"data: [DONE]\n\n"
+
+                    sse_queue = iter([
+                        FakeTextSSE("turn1-luna"),
+                        FakeTextSSE("turn2-luna"),
+                        FakeToolCallSSE(),
+                        FakeTextSSE("turn3-terra-after-tool"),
+                        FakeTextSSE("turn4-luna-resumed"),
+                    ])
+
+                    def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+                        captured_calls.append({
+                            "model": model,
+                            "messages": [dict(m) for m in messages],
+                        })
+                        return next(sse_queue)
+
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_stream), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate("ai: first turn on default")
+                        system_before = vm.host["ai_messages"][0]["content"]
+                        vm.dictate("ai: second turn same model")
+                        vm.dictate("terra: third turn switched with tool")
+                        vm.dictate("ai: fourth turn back to default")
+
+                    self.assertEqual(len(captured_calls), 5)
+
+                    t1_user = [m for m in captured_calls[0]["messages"] if m.get("role") == "user"][-1]["content"]
+                    self.assertNotIn("[Turn context:", t1_user)
+
+                    t2_user = [m for m in captured_calls[1]["messages"] if m.get("role") == "user"][-1]["content"]
+                    self.assertNotIn("[Turn context:", t2_user)
+
+                    for call in (captured_calls[2], captured_calls[3]):
+                        self.assertEqual(call["model"], "gpt-6.1-terra")
+                        roles = [m.get("role") for m in call["messages"]]
+                        self.assertEqual(roles.count("system"), 1)
+                        self.assertEqual(roles[0], "system")
+                        u_text = [m for m in call["messages"] if m.get("role") == "user"][-1]["content"]
+                        self.assertIn("previous assistant=OpenAI | gpt-6-luna", u_text)
+                        self.assertIn("current responding model=OpenAI | gpt-6.1-terra", u_text)
+                        self.assertIn("One-shot override", u_text)
+
+                    t4_roles = [m.get("role") for m in captured_calls[4]["messages"]]
+                    self.assertEqual(t4_roles.count("system"), 1)
+                    t4_user = [m for m in captured_calls[4]["messages"] if m.get("role") == "user"][-1]["content"]
+                    self.assertIn("previous assistant=OpenAI | gpt-6.1-terra", t4_user)
+                    self.assertIn("current responding model=OpenAI | gpt-6-luna", t4_user)
+                    self.assertNotIn("One-shot override", t4_user)
+
+                    self.assertEqual(vm.host["ai_messages"][0]["content"], system_before)
+                    persisted_users = [m.get("content", "") for m in vm.host["ai_messages"] if m.get("role") == "user"]
+                    for p in persisted_users:
+                        self.assertNotIn("[Turn context:", p)
+
+                    vm.dictate("with-timeline ai-context")
+                    timeline_ctx = vm.pop()
+                    tl_users = [m for m in timeline_ctx.get("items", []) if m.get("role") == "user"]
+                    self.assertEqual(len(tl_users), 4)
+                    self.assertNotIn("turn_context_note", tl_users[0])
+                    self.assertNotIn("turn_context_note", tl_users[1])
+                    self.assertIn("previous assistant=OpenAI | gpt-6-luna", tl_users[2].get("turn_context_note", ""))
+                    self.assertIn("current responding model=OpenAI | gpt-6.1-terra", tl_users[2].get("turn_context_note", ""))
+                    self.assertNotIn("[Turn context:", tl_users[2]["content"])
+                    self.assertIn("previous assistant=OpenAI | gpt-6.1-terra", tl_users[3].get("turn_context_note", ""))
+                    self.assertIn("current responding model=OpenAI | gpt-6-luna", tl_users[3].get("turn_context_note", ""))
+                    self.assertNotIn("[Turn context:", tl_users[3]["content"])
+                finally:
+                    logger = vm.host.get("diagnostic_log")
+                    if logger is not None:
+                        logger.close()
+
+    def test_all_model_aliases_have_two_gateways_and_isolated_modifier_inputs(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as td:
+            prov_path = self._write_test_stateless_providers(td)
+            with patch.object(ai, "get_providers_yaml_path", return_value=prov_path):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                pairs = ai.get_first_single_token_alias_profiles(vm)
+                self.assertTrue(len(pairs) >= 3)
+                for facade, profile in pairs:
+                    core = vm.tick(f"({facade[:-1]})")
+                    user = vm.tick(facade)
+                    self.assertIsNotNone(core)
+                    self.assertIsNotNone(user)
+                    self.assertEqual(core.body, [profile])
+                    self.assertIs(user.body[0], core)
+                    self.assertTrue(user.immediate)
+                    self.assertTrue(user.safe)
+                    self.assertIn("30 seconds", user.comment)
+                    self.assertIn("(with-model)", core.help)
+
+                vm.push("openai-gpt-6.1-terra")
+                vm.dictate("(with-model)")
+                self.assertEqual(vm.host["ai_pending_turn_options"]["model"], "openai-gpt-6.1-terra")
+                vm.host.pop("ai_pending_turn_options")
+                vm.push("stack-sentinel")
+                vm.dictate("with-model openai-gpt-6-luna")
+                self.assertEqual(vm.pop(), "stack-sentinel")
+                self.assertEqual(vm.host["ai_pending_turn_options"]["model"], "openai-gpt-6-luna")
+                vm.host.pop("ai_pending_turn_options")
+                with self.assertRaises(KernelError):
+                    vm.dictate("(with-model)")
+
+    def test_model_facade_chimes_only_after_thirty_seconds(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as td:
+            prov_path = self._write_test_stateless_providers(td)
+            env = {"OPENAI_API_KEY": "test-openai-key", "GEMINI_API_KEY": "test-gemini-key", "PEFORTH_AI_MODE": "stateless"}
+            with patch.dict(os.environ, env), \
+                 patch.object(ai, "get_providers_yaml_path", return_value=prov_path):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                calls = []
+                ticks = iter([0.0, 29.9, 40.0, 70.1])
+                clock = vm.tick("(ai-monotonic-time)")
+                chime = vm.tick("nokia2")
+                original_clock, original_chime = clock.action, chime.action
+                def fake_time(v): v.push(next(ticks))
+                def fake_chime(v): calls.append(True)
+                clock.action, chime.action = fake_time, fake_chime
+                class FakeSSE:
+                    status = 200
+                    def __enter__(self): return self
+                    def __exit__(self, *args): return None
+                    def __iter__(self):
+                        yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+                        yield b'data: [DONE]\n\n'
+                try:
+                    with patch.object(ai, "_http_chat_stream", return_value=FakeSSE()), contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate("terra: first")
+                        self.assertEqual(calls, [])
+                        vm.dictate("gemini: second")
+                        self.assertEqual(calls, [True])
+                finally:
+                    clock.action, chime.action = original_clock, original_chime
+
+    def test_chat_mode_direct_colon_facades_and_aliases(self):
+        import ai
+        import unittest.mock
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as td:
+            prov_path = self._write_test_stateless_providers(td)
+            with patch.object(ai, "get_providers_yaml_path", return_value=prov_path):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                vm.dictate((HERE / "repl.f").read_text(encoding="utf-8"))
+
+                dispatched = []
+                orig_dictate = vm.dictate
+
+                def spy_dictate(src, *args, **kwargs):
+                    if src != "greeting":
+                        dispatched.append(src)
+                    if src == "bye":
+                        return orig_dictate(src, *args, **kwargs)
+                    return SimpleNamespace(status="done")
+
+                inputs = [
+                    "terra: solve this",
+                    "gemini: review this",
+                    "aside: quick check",
+                    "herdr: list panes",
+                    "subagent: isolated task",
+                    "plain chat message",
+                    "/bye",
+                ]
+                with unittest.mock.patch("sys.stdin.isatty", return_value=False), \
+                     unittest.mock.patch("builtins.input", side_effect=inputs):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate("chat")
+                        with unittest.mock.patch.object(vm, "dictate", side_effect=spy_dictate):
+                            orig_dictate("repl")
+
+                self.assertEqual(dispatched, [
+                    "terra: solve this",
+                    "gemini: review this",
+                    "aside: quick check",
+                    "herdr: list panes",
+                    "subagent: isolated task",
+                    "ai: plain chat message",
+                    "bye",
+                ])
 
     def test_herdr_words_and_security_annotations(self):
         safe_words = [
@@ -3301,7 +3632,7 @@ class TestStatefulModelSwitching(unittest.TestCase):
                                 "id": "call_sw_1",
                                 "function": {
                                     "name": "switch_provider",
-                                    "arguments": json.dumps({"provider_or_model": "Gemini 3.8 Flash", "reasoning": "Medium"}),
+                                    "arguments": json.dumps({"provider_or_model": "google-gemini-3.8-flash", "reasoning": "Medium"}),
                                 },
                             }]
                         }
@@ -3339,7 +3670,7 @@ class TestStatefulModelSwitching(unittest.TestCase):
         vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
 
         with patch.dict("os.environ", {"GEMINI_API_KEY": "test-gemini"}):
-            ok, _ = ai.apply_stateless_provider(vm, "Gemini 3.8 Flash", reasoning="Medium")
+            ok, _ = ai.apply_stateless_provider(vm, "google-gemini-3.8-flash", reasoning="Medium")
             self.assertTrue(ok)
 
         vm.host["ai_messages"] = [

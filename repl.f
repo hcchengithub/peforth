@@ -200,6 +200,11 @@ code repl
             pt_session = None
 
 
+    CHAT_COLON_FACADES = frozenset({
+        "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
+        "herdr:", "HERDR:",
+    })
+
     try:
         while True:
             is_continuing = bool(code_buffer) or vm.compiling
@@ -258,12 +263,17 @@ code repl
                         elif clean_text.startswith("/"):
                             task = vm.dictate(clean_text[1:])
                         else:
-                            switch_match = re.match(r"^\s*(?:(?:你?把\s*AI\s*)?(?:切換(?:到|至)?|換成|改成)|switch\s+to|change\s+to)\s+(.+)$", clean_text, re.I)
-                            if switch_match:
-                                target_spec = switch_match.group(1).strip()
-                                task = vm.dictate(f"provider {target_spec}")
+                            first_token = clean_text.split(None, 1)[0]
+                            colon_facades = CHAT_COLON_FACADES | set(vm.host.get("ai_alias_words") or ())
+                            if first_token in colon_facades and first_token in vm.words:
+                                task = vm.dictate(clean_text)
                             else:
-                                task = vm.dictate(f"ai: {clean_text}")
+                                switch_match = re.match(r"^\s*(?:(?:你?把\s*AI\s*)?(?:切換(?:到|至)?|換成|改成)|switch\s+to|change\s+to)\s+(.+)$", clean_text, re.I)
+                                if switch_match:
+                                    target_spec = switch_match.group(1).strip()
+                                    task = vm.dictate(f"provider {target_spec}")
+                                else:
+                                    task = vm.dictate(f"ai: {clean_text}")
                     else:
                         task = vm.dictate(clean_text)
                 if vm.host.get("exit_requested"):

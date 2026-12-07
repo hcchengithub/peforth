@@ -272,12 +272,19 @@ last :: safe=True
     // ( <prompt> -- ) Stream prompt to AI and always play nokia2 chime upon completion.
 last :: safe=True
 
-code with-model
-    import ai
-    ai.set_pending_turn_option(vm, "model")
+code (with-model)
+    model = vm.pop()
+    if not isinstance(model, str) or not model.strip():
+        raise KernelError("(with-model) expects a non-empty model/profile string on TOS")
+    vm.host.setdefault("ai_pending_turn_options", {})["model"] = model.strip()
     end-code
-    // ( [model-str] | <model> -- ) Temporarily set the AI model for the next ai: or subagent: turn.
-    /// Automatically resets after the turn completes.
+    // ( model-str -- ) Set the model/profile for the next AI task using only TOS.
+    /// Stack-level one-shot modifier for model factories and Forth programs; consumed by (ai) or (subagent). Does not change the active provider.
+last :: safe=True
+
+: with-model BL word (with-model) ;
+    // ( <model-token> -- ) Read the next TIB token and set the model for the next AI task.
+    /// User-facing parser: with-model openai-gpt-6.1-terra ai: Review the issue. For stack values use (with-model), not this word.
 last :: safe=True
 
 code with-reasoning
@@ -1108,4 +1115,58 @@ code ai-distill
     end-code
     // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
     last :: safe=True
+
+\ (model) is the stack-level model word; model: is the user-facing timed facade.
+: (define-model-core) ( profile-key <core-name> -- )
+    create ,
+    does> ( prompt stream? -- [response] )
+    @ (with-model) (ai)
+    ;
+    // ( profile-key <core-name> -- ) CREATE...DOES> a stack-level model word.
+    /// Child stores one profile key. Runtime reuses (with-model) then (ai); no separate provider-setting or prompt-injection implementation.
+    last :: safe=True
+
+: (define-model-facade) ( core-xt <name:> -- )
+    create ,
+    does> ( <prompt> -- )
+    @ >r
+    "" word
+    (ai-monotonic-time) >t
+    true r> execute
+    (ai-monotonic-time) t> -
+    [ ' ai: :> nokia2_after_seconds ] literal
+    > if nokia2 then
+    ;
+    // ( core-xt <name:> -- ) CREATE...DOES> a timed user-facing model facade.
+    last :: safe=True
+
+\ Register single-turn model alias words from providers.yaml at load time without leaving a one-shot word in the dictionary.
+<py>
+import ai
+registered = set()
+for word_name, profile_key in ai.get_first_single_token_alias_profiles(vm):
+    core_name = f"({word_name[:-1]})"
+    if core_name not in vm.words:
+        vm.push(profile_key)
+        vm.dictate(f"(define-model-core) {core_name}")
+    core = vm.words[core_name]
+    core.safe = True
+    core.help = "( prompt stream? -- [response] ) Use this profile for one AI task via (with-model) and (ai)."
+    core.comment = f"Stack-level model word for profile '{profile_key}'. Uses current conversation; no chime."
+    if word_name not in vm.words:
+        vm.push(core)
+        vm.dictate(f"(define-model-facade) {word_name}")
+    w = vm.words[word_name]
+    w.immediate = True
+    w.safe = True
+    w.help = "( <prompt> -- ) Answer one task with this model, then return to the prior active model."
+    w.comment = (
+        f"User-facing timed facade for {core_name}, profile '{profile_key}'. "
+        "Reads the rest of the TIB, streams in the current conversation through its stack word, "
+        "and plays nokia2 only when elapsed time exceeds 30 seconds. "
+        "Not a subagent; provider is not changed persistently."
+    )
+    registered.add(word_name)
+vm.host["ai_alias_words"] = registered
+</py>
 
