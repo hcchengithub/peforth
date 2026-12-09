@@ -60,10 +60,10 @@ The conversation transcript is preserved as captured; the explanatory section is
 
 ## Try it
 
-Ask peforth: `打個 Windows message: "Hello World!!"`
+Make the example do something meaningfully different:
 
-Or enter the Forth command directly:
+- Show a message of your own with a more descriptive title, then change the button label/type using a value supported by Windows-Message-Box.
+- Ask peforth to explain the stack inputs and returned result. Try printing the result with . cr, then compare it with running the word without printing.
+- For a small branching challenge, ask how to use the returned button choice to decide what to do next. Have peforth check the available Forth words first, and keep the follow-up harmless (for example, print a different message); do not assume a return value or word name without checking.
 
-```forth
-/ s" Hello World!!" s" Message" s" OK" Windows-Message-Box
-```
+You can write the request in plain language or modify the Forth example directly. The goal is to change the behavior, not just replace Hello World with another phrase.

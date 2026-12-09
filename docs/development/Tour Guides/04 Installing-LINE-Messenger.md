@@ -182,8 +182,12 @@ The transcript above is adapted from the captured session (Chinese dialogue tran
 
 ## Try it
 
-Ask peforth in plain language to check for and install any desktop app you need—for example:
+Choose an app you actually need and treat installation as a verify-before-you-run task—not just a download request. For example, ask peforth to check whether an app is already installed, then propose a plan for installing it only if needed.
 
-- `Is LINE installed on this PC? If not, please install it for me.`
-- `Check if I have VLC installed, and install the official Windows version if it's missing.`
-- `Can you install 7-Zip for me? Make sure it comes from the official site.`
+Make the challenge your own:
+
+- Name the exact app and platform, and ask peforth to prefer its official source or a trusted package manager. If the package cannot be found, ask it to stop and explain the fallback rather than guessing a download URL.
+- Before running an installer, ask how its publisher/signature and download source will be verified. Review the proposed command and approval prompt; deny anything unrelated or destructive.
+- Afterward, ask for an independent installation check (such as package metadata, a known executable path, or a running process) and a clear report of what was verified versus what remains uncertain.
+
+For a lower-risk variation, ask peforth to check an already-installed app version or official update source without installing or changing anything. Never provide credentials, and do not approve an installer whose origin or publisher you cannot verify.
