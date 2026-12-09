@@ -1375,7 +1375,7 @@ def _update_stateful_session_model(vm, session_id: str, model: str, reasoning: s
             f"(HTTP {e.code}): {err_msg}\n"
             f"Guidance:\n"
             f"  1. Active Stateful session '{session_id}' was kept intact.\n"
-            f"  2. Choose a supported {st_provider} Agents API model (e.g. '/provider {st_provider} gpt-6.1-terra').\n"
+            f"  2. Choose a supported {st_provider} Agents API model (e.g. '/model {st_provider} gpt-6.1-terra').\n"
             f"  3. Or run '/ai-new' to exit Stateful mode before switching to a Stateless model."
         )
     except Exception as e:
@@ -1516,7 +1516,7 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
                 f"[Provider Refused] Cannot switch to Stateless provider '{req_provider} | {req_model}' "
                 f"while in Stateful mode (active remote session: {active_session_id}, provider: {cur_provider} | {cur_model}).\n"
                 f"Guidance:\n"
-                f"  1. To switch models within this Stateful session, choose an {cur_provider} Agents API compatible model (e.g. '/provider {cur_provider} gpt-6.1-terra').\n"
+                f"  1. To switch models within this Stateful session, choose an {cur_provider} Agents API compatible model (e.g. '/model {cur_provider} gpt-6.1-terra').\n"
                 f"  2. For a one-shot task using '{req_provider} | {req_model}' without leaving Stateful mode, use:\n"
                 f"     /with-model {matched_key} subagent: <prompt>\n"
                 f"  3. To exit Stateful mode and return to local Stateless mode first, run:\n"

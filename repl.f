@@ -271,7 +271,7 @@ code repl
                                 switch_match = re.match(r"^\s*(?:(?:你?把\s*AI\s*)?(?:切換(?:到|至)?|換成|改成)|switch\s+to|change\s+to)\s+(.+)$", clean_text, re.I)
                                 if switch_match:
                                     target_spec = switch_match.group(1).strip()
-                                    task = vm.dictate(f"provider {target_spec}")
+                                    task = vm.dictate(f"model {target_spec}")
                                 else:
                                     task = vm.dictate(f"ai: {clean_text}")
                     else:

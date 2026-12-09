@@ -27,7 +27,7 @@ Based on live verification against the OpenAI Agents API (`POST /v1/agents/sessi
 
 ```mermaid
 flowchart TD
-    A["User / AI requests model switch<br/>(/provider or switch_provider)"] --> B{"Is ai_active_session_id set?<br/>(Stateful Mode)"}
+    A["User / AI requests model switch<br/>(/model or switch_provider)"] --> B{"Is ai_active_session_id set?<br/>(Stateful Mode)"}
     B -- "No (Stateless Mode)" --> C["Match profile in providers.yaml<br/>Update ai_stateless_profile"]
     B -- "Yes (Stateful Mode)" --> D{"Is target compatible with<br/>Stateful provider (OpenAI)?"}
     D -- "No (Stateless-only:<br/>Columbus, Google, Groq, Ollama)" --> E["REFUSE switch (ok = False)<br/>Keep ai_active_session_id intact<br/>Return Post-Refusal Guidance"]
@@ -58,7 +58,7 @@ flowchart TD
          ```text
          [Provider Refused] Cannot switch to Stateless provider '<Provider> | <Model>' while in Stateful mode (active remote session: <session_id>, provider: OpenAI | <current_model>).
          Guidance:
-           1. To switch models within this Stateful session, choose an OpenAI Agents API compatible model (e.g. '/provider OpenAI gpt-6.1-terra').
+           1. To switch models within this Stateful session, choose an OpenAI Agents API compatible model (e.g. '/model OpenAI gpt-6.1-terra').
            2. For a one-shot task using '<Provider> | <Model>' without leaving Stateful mode, use:
               /with-model <matched_key> subagent: <prompt>
            3. To exit Stateful mode and return to local Stateless mode first, run:

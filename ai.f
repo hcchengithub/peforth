@@ -67,7 +67,7 @@ code forth
     // ( -- ) Switch REPL to Forth mode (>).
     last :: safe=True
 
-code provider
+code model
     line = vm.input.read(until="\n") if "\n" in vm.input.remaining else vm.input.rest()
     spec = line.strip()
     import ai
@@ -75,20 +75,18 @@ code provider
         try:
             info = ai.get_active_provider_info(vm)
             reasoning_str = f" | {info['reasoning']}" if info.get("reasoning") and str(info["reasoning"]).lower() != "none" else ""
-            print(f"Active Provider: {info['provider']} | {info['model']}{reasoning_str}")
-            print("Available providers: " + ", ".join(ai.list_stateless_profiles(vm)))
+            print(f"Active Model: {info['provider']} | {info['model']}{reasoning_str}")
+            print("Available models: " + ", ".join(ai.list_stateless_profiles(vm)))
         except ai.ProvidersConfigError as e:
             print(e)
         return
     ok, msg = ai.apply_stateless_provider(vm, spec)
     print(msg)
     end-code
-    // ( [<spec>] -- ) Switch active Stateless provider or inspect available providers.
-    /// Usage: provider Gemini 3.8 Flash, Medium
-    /// Usage: provider  (lists active and available providers)
+    // ( [<spec>] -- ) Switch active Stateless model/provider or inspect available profiles.
+    /// Usage: model Gemini 3.8 Flash, Medium
+    /// Usage: model  (lists active and available models)
     last :: safe=True
-
-' provider alias ai-provider
 
 <py>
 import os, ai

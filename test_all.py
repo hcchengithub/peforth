@@ -417,8 +417,10 @@ class TestSafePropertyAudit(unittest.TestCase):
         self.vm.dictate("1 sleep")
         self.vm.dictate("greeting")
 
-        # 6. provider word
-        self.assertIsNotNone(self.vm.tick("provider"))
+        # 6. model word (renamed from provider; ai-provider alias removed)
+        self.assertIsNotNone(self.vm.tick("model"))
+        self.assertIsNone(self.vm.tick("provider"))
+        self.assertIsNone(self.vm.tick("ai-provider"))
 
     def test_inherited_shell_and_debug_words_are_unsafe(self):
         unsafe_inherited = ["*debug*", "bash", "(bash)", "pwsh", "(pwsh)", "sudo", "(sudo)"]
@@ -1195,20 +1197,20 @@ vm.push(calc(a, b))
         self.assertEqual(cfg["stateful"]["provider"], "OpenAI")
         self.assertIn("google-gemini-3.8-flash", cfg["stateless"]["profiles"])
 
-        # 2. Test Forth provider word without args lists active and available
+        # 2. Test Forth model word without args lists active and available
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            self.vm.dictate("provider")
+            self.vm.dictate("model")
         out = buf.getvalue()
-        self.assertIn("Active Provider:", out)
-        self.assertIn("Available providers:", out)
+        self.assertIn("Active Model:", out)
+        self.assertIn("Available models:", out)
         self.assertIn("google-gemini-3.8-flash", out)
 
         # 3. Test switching without API key fails gracefully
         with patch.dict("os.environ", {"GEMINI_API_KEY": ""}):
             buf_fail = io.StringIO()
             with contextlib.redirect_stdout(buf_fail):
-                self.vm.dictate("provider google-gemini-3.8-flash, Medium")
+                self.vm.dictate("model google-gemini-3.8-flash, Medium")
             self.assertIn("[Provider Error]", buf_fail.getvalue())
             self.assertIn("GEMINI_API_KEY", buf_fail.getvalue())
 
@@ -1216,19 +1218,21 @@ vm.push(calc(a, b))
         with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key-gemini"}):
             buf_ok = io.StringIO()
             with contextlib.redirect_stdout(buf_ok):
-                self.vm.dictate("provider google-gemini-3.8-flash, Medium")
+                self.vm.dictate("model google-gemini-3.8-flash, Medium")
             self.assertIn("[AI] Switched Stateless provider to Google | gemini-3.8-flash (Reasoning: Medium).", buf_ok.getvalue())
             info = ai.get_active_provider_info(self.vm)
             self.assertEqual(info["provider"], "Google")
             self.assertEqual(info["model"], "gemini-3.8-flash")
             self.assertEqual(info["reasoning"], "Medium")
 
-        # 5. Test ai-provider alias works identically
+        # 5. Test legacy provider / ai-provider words are removed and model switches by short alias
+        self.assertIsNone(self.vm.tick("provider"))
+        self.assertIsNone(self.vm.tick("ai-provider"))
         if "groq-llama-3.3-70b" in cfg["stateless"]["profiles"]:
             with patch.dict("os.environ", {"GROQ_API_KEY": "test-key-groq"}):
                 buf_alias = io.StringIO()
                 with contextlib.redirect_stdout(buf_alias):
-                    self.vm.dictate("ai-provider groq")
+                    self.vm.dictate("model groq")
                 self.assertIn("[AI] Switched Stateless provider to Groq | llama-3.3-70b-versatile.", buf_alias.getvalue())
                 info = ai.get_active_provider_info(self.vm)
                 self.assertEqual(info["provider"], "Groq")
@@ -1236,7 +1240,7 @@ vm.push(calc(a, b))
             with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key-gemini"}):
                 buf_alias = io.StringIO()
                 with contextlib.redirect_stdout(buf_alias):
-                    self.vm.dictate("ai-provider google")
+                    self.vm.dictate("model google")
                 self.assertIn("[AI] Switched Stateless provider to Google | gemini-3.8-flash (Reasoning: Medium).", buf_alias.getvalue())
                 info = ai.get_active_provider_info(self.vm)
                 self.assertEqual(info["provider"], "Google")

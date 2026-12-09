@@ -12,7 +12,7 @@ flowchart TD
     
     subgraph NaturalLanguageSwitching ["自然語言切換機制"]
         InputRouter -->|"「切換到 Gemini 3.8 Flash，Medium」"| LLMTool["AI Tool Calling: switch_provider"]
-        InputRouter -->|"/provider <name>"| ForthWord["Forth Word: ai-provider"]
+        InputRouter -->|"/model <name>"| ForthWord["Forth Word: model"]
         LLMTool --> ForthWord
     end
 
@@ -111,11 +111,11 @@ stateless:
 
 ---
 
-## 4. Forth 核心切換指令 (`ai-provider`)
+## 4. Forth 核心切換指令 (`model`)
 
 新增 Forth Word：
 ```forth
-ai-provider ( <profile-or-spec> -- )
+model ( <profile-or-spec> -- )
 ```
 功能：
 1. 依據輸入字串比對 YAML 中的 profile 名稱、provider、model 或 aliases。
@@ -152,7 +152,7 @@ ai-provider ( <profile-or-spec> -- )
    }
    ```
 2. 當使用者在聊天中提出切換要求時，AI 自動呼叫此工具套用設定，並直接以新模型或即時回覆確認。
-3. 同時支援在 Chat mode 中直接輸入 `/provider <name>` 進行快速手動切換。
+3. 同時支援在 Chat mode 中直接輸入 `/model <name>` 進行快速手動切換。
 
 ---
 
@@ -184,7 +184,7 @@ ai-provider ( <profile-or-spec> -- )
 | 階段 | 任務內容 | 產出檔案 |
 | :--- | :--- | :--- |
 | **階段 1** | 定義 `providers.yaml` 與設定讀取/驗證解析模組 | `providers.yaml`, `ai.py` |
-| **階段 2** | 實作 Forth 詞 `ai-provider` 與金鑰檢查邏輯 | `ai.f`, `ai.py` |
+| **階段 2** | 實作 Forth 詞 `model` 與金鑰檢查邏輯 | `ai.f`, `ai.py` |
 | **階段 3** | 更新 `ChatBoxStreamer` 上框線 (Provider/Model/Reasoning) 與下框線時間戳記 | `ai.py` |
 | **階段 4** | 於 `TOOLS_DEFINITION` 加入 `switch_provider` 支援自然語言切換 | `ai.py` |
 | **階段 5** | 新增單元測試驗證多 Provider 設定、金鑰偵測、框線渲染與切換機制 | `test_all.py` |
