@@ -18,7 +18,6 @@ dependencies = [
 [project.scripts]
 f = "main:main"
 peforth = "main:main"
-peforth-monitor = "tools.peforth_logging_monitor:main"
 
 [tool.setuptools]
 py-modules = ["main", "projectk", "ai", "diagnostic_log", "session_store"]
