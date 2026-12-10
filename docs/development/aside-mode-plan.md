@@ -30,7 +30,7 @@
 | **初始上下文** | **空白開局**（只有 System Prompt + 本次 Prompt，不讀 `ai_messages`） | **唯讀借用**當前（或 `(ai-use)` 載入的）完整 `ai_messages` 副本 |
 | **對主對話記憶體的影響** | 不修改 `vm.host["ai_messages"]`（但在工具內呼叫時結果會回傳給父層 AI） | **Immutable Copy**：`copy.deepcopy` 到區域變數執行，從頭到尾不寫入 `vm.host["ai_messages"]` |
 | **對原 Session DB 的影響** | 不寫入原 session | 不寫入原 session |
-| **Diagnostics DB 紀錄** | `remote_session_id = "subagent_<16-hex>"` | `remote_session_id = "aside_<16-hex>"`（`metadata_json` 記錄 `kind: "aside"` 與 `aside_from`） |
+| **Diagnostics DB 記錄** | `remote_session_id = "subagent_<16-hex>"` | `remote_session_id = "aside_<16-hex>"`（`metadata_json` 記錄 `kind: "aside"` 與 `aside_from`） |
 | **是否出現在 `ai-sessions`** | 否 | 否 |
 | **適用場景** | 獨立委派任務（如 `herdr:`、`ai-cleanup:`） | Batch 重複套用母版、日常對話岔開話題 |
 

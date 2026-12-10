@@ -60,7 +60,7 @@ s" $since=(Get-Date).AddDays(-7); $events=Get-WinEvent -FilterHashtable @{LogNam
   - **Acer Care Center 當機**：11 月 24 日，`ACCStd.exe` 發生未處理的 .NET `InvalidOperationException`，堆疊指向 Wi-Fi 裝置清單更新。若 Acer Care Center 常常當機，可考慮更新或修復它；若只有這一次，暫時不像系統層級故障。
   - **Windows Store app 更新曾遇到錯誤 `0x80073D02`**：事件指向 OpenAI Codex、Phone Link、Notepad 等 app；這通常表示更新時 app 檔案正在使用中。最新的 Windows Update Operational 記錄又顯示更新已下載，較像暫時性更新失敗，可先重新啟動後觀察是否重複。
   - **BitLocker 事件 24641**：11 月 24 日短時間內有多筆事件，訊息提到非預期關機時的保護行為。`Get-BitLockerVolume` 這次沒有回報磁碟狀態，因此我無法據此確認磁碟目前是否已加密或保護中；若這是公司或重要工作電腦，建議另外確認 BitLocker 狀態與復原金鑰備份。
-  - 另有少量 **DistributedCOM、VSS、Steam／Maps Manager 服務**錯誤；從目前看到的紀錄，未能判斷它們代表持續性問題。
+  - 另有少量 **DistributedCOM、VSS、Steam／Maps Manager 服務**錯誤；從目前看到的記錄，未能判斷它們代表持續性問題。
 
   **總結：**這 7 天查到 **0 筆 Critical**；System 有 **42 筆 Error**，Application 有 **12 筆 Error**。錯誤數量不等於有 54 個獨立故障，其中更新和服務類事件可能是暫時或背景事件。較明確值得追蹤的是 Acer Care Center 當機，以及確認 BitLocker 是否正常啟用。
 ╰─────────────────────────────────────── 2026-11-26 03:21:25 ──╯

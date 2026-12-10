@@ -42,10 +42,10 @@ flowchart TD
 > 我們規劃採用**確定性規則清理（Rule-based Distillation，零延遲、不竄改原意）**，從 `vm.host["ai_messages"]` 提煉出乾淨對話：
 > 1. **System Prompt 走專屬欄位上傳（不混在對話預覽裡重複貼兩次）**：
 >    - 我們辛苦調校的 `get_system_prompt(vm)`（含核心規則與所有 Skills）在建立遠端 Session 時，會**完整放進 Agents API 的專屬欄位 `payload["agent"]["instructions"]` 送給遠端**！
->    - 至於 `vm.host["ai_messages"][0]` 裡那份相同的 `role: "system"` 就不必再重複塞進 `payload["input"]`（使用者對話紀錄）裡，這樣一來既不會把 20KB 的 System Prompt 重複送兩次，二來在螢幕上預覽詢問您是否同意時，您看到的也只會是乾淨的「使用者 ↔ AI 對話內容」，不會被幾百行的 System Prompt 洗版。
+>    - 至於 `vm.host["ai_messages"][0]` 裡那份相同的 `role: "system"` 就不必再重複塞進 `payload["input"]`（使用者對話記錄）裡，這樣一來既不會把 20KB 的 System Prompt 重複送兩次，二來在螢幕上預覽詢問您是否同意時，您看到的也只會是乾淨的「使用者 ↔ AI 對話內容」，不會被幾百行的 System Prompt 洗版。
 > 2. **移除查詢類與失敗的 Tool Calls**：
 >    - 濾除 `peforth_search_words`、`peforth_search_sessions` 的龐大 JSON 回傳結果。
->    - 濾除執行失敗（`error` 非空）的 `peforth_run_forth` 嘗試紀錄。
+>    - 濾除執行失敗（`error` 非空）的 `peforth_run_forth` 嘗試記錄。
 >    - 對於執行成功的 `peforth_run_forth`，僅保留精簡的 `[Executed Forth (<purpose>)]: <source>` 與乾淨輸出（自動剝除 `1. Allow Once...` 等安全審核 ANSI 選單雜訊）。
 > 3. **移除 Base64 圖片巨型字串**：若 `user` 訊息含截圖，替換為 `[Image attached]` 標記。
 > 4. **結尾附上簡短交接提示**：請遠端 Agent 簡短確認已收到前情提要，完成新 Session 初始化。

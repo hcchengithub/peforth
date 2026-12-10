@@ -13,7 +13,7 @@
 
 ---
 
-### Q2：w2:p3 正在煩惱整串對話的歷史不知道紀錄在哪裡。我相信是一定有紀錄，可是 peforth 本身好像搞不清楚自己的紀錄在哪裡，它倒出來的結果 (~/Downloads/peforth-session-20261106.json) 內容也不好，怪怪的. 如果從 peforth 的 source code 查的話，應該可以發現 vm.host['something like messages'] 之類的東西，應該就是我們要找的東西.
+### Q2：w2:p3 正在煩惱整串對話的歷史不知道記錄在哪裡。我相信是一定有記錄，可是 peforth 本身好像搞不清楚自己的記錄在哪裡，它倒出來的結果 (~/Downloads/peforth-session-20261106.json) 內容也不好，怪怪的. 如果從 peforth 的 source code 查的話，應該可以發現 vm.host['something like messages'] 之類的東西，應該就是我們要找的東西.
 
 **A2：**
 您的推斷完全正確。在 peforth 原始碼中：
@@ -30,7 +30,7 @@
 
 **A3：**
 可以，而且 100% 完整追溯回來了。
-在 `~/.peforth/ai-diagnostics.sqlite3` 中找到了 `w2:p3` 的完整紀錄：
+在 `~/.peforth/ai-diagnostics.sqlite3` 中找到了 `w2:p3` 的完整記錄：
 * **Runtime ID**：`857179d0-fb70-4ecb-b806-3f55fb148701`
 * **對話輪數**：共 23 輪（從 `pwd`、OneDrive 衝突副本與 SQLite 比對，到關閉 OneDrive、導出問題討論，直到 `bye` 全部完整保留）。
 * **已產生檔案**：已復原並產出至 `~/Downloads/`（含 Resume JSON、詳細結構化 JSON 及 Markdown 筆記）。
@@ -155,7 +155,7 @@
 之所以從 `ai_messages` 的對話陣列中把 `role: "system"` 抽離，是因為 OpenAI Agents API 在建立 Session（`POST /v1/agents/sessions`）時，Payload 分成兩個獨立區塊：
 1. **`payload["agent"]["instructions"]`**：專門放置完整的 System Prompt（`get_system_prompt(vm)`）。
 2. **`payload["input"]`**：放置整理乾淨的使用者與 AI 對話前情提要（`User: ...` / `Assistant: ...`）。
-因此，把 `ai_messages[0]` 的 `system` 從 `input` 抽離，是為了避免同一個 20KB 的 System Prompt 在 `agent.instructions` 與 `input` 重複傳送兩次，同時讓 `ai-promote` 的螢幕預覽畫面保持乾淨，只顯示真正的人機對話紀錄。
+因此，把 `ai_messages[0]` 的 `system` 從 `input` 抽離，是為了避免同一個 20KB 的 System Prompt 在 `agent.instructions` 與 `input` 重複傳送兩次，同時讓 `ai-promote` 的螢幕預覽畫面保持乾淨，只顯示真正的人機對話記錄。
 
 ---
 
