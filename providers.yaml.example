@@ -45,3 +45,11 @@ stateless:
     #   reasoning: "none"
     #   api_key_env: "CUSTOM_API_KEY"
     #   aliases: ["custom", "proxy"]
+
+    # nous-claude-sonnet-4.6:
+    #   provider: "Nous Portal"
+    #   endpoint: "http://localhost:8645/v1"
+    #   model: "anthropic/claude-sonnet-4.6"
+    #   api_key_env: "NOUS_PORTAL_PROXY_KEY"
+    #   reasoning: "none"
+    #   aliases: ["nous", "Nous claude sonnet 4.6"]

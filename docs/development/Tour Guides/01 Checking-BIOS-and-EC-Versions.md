@@ -51,33 +51,10 @@ The transcript above is kept verbatim; this explanatory section is tour-guide co
 
 ## Try it
 
-Ask peforth: `檢查 BIOS 的版本以及 EC 的版本`
+Go beyond the example by asking a question that cannot always be answered by one standard query:
 
+1. Ask peforth to report the BIOS manufacturer, version, and release date, and to look for the EC version without changing any settings.
+2. Ask it to distinguish facts returned by Windows from details it could not verify, and to say what evidence or vendor-specific tool would be needed for the missing detail.
+3. Pick a different hardware detail—such as the computer model, processor, or installed memory—and ask for a read-only check. Ask peforth to name the source of each value rather than guessing.
 
----
-
-# 產生以上教材的原始 prompt
-
-```
-p e f o r t h   v 2
-2.1.0 - Runtime modified: 2026-11-26 02:24:32
-
-Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth.
-Chat with AI directly. Type '/help' for instructions, '/forth' for Forth mode.
-
-[Enter] submits / [Ctrl+J] adds a line / [Esc] interrupt.
-
-chat> herdr: w5:pN 最後一輪問答是檢查 BIOS 和 EC 的版本，我
-  要利用這個實際的場景來寫成 tour guide。你利用那段對話原原本本、都不要經過任何修改，把它改寫成 tour guide 存到這裡: 
-  "%userprofile%\Documents\GitHub\peforth\docs\development\Tour Guides\<filename>.md" 
-  其中 filename 你幫我想。我希望利用這個方式來示範給我們的 user 看，我們有哪些功能。
-```  
----
-herdr: w4:p1 是 peforth 幫我把 LINE Messenger install 起來的全過程, 
-利用這個實際的場景來寫成 tour guide。
-你利用那段對話原原本本、都不要經過任何修改，把它改寫成 tour guide 存到這裡: 
-"d:\GitHub\peforth\docs\development\Tour Guides\<filename>.md" 
-其中 filename 你幫我想。我希望利用這個方式來示範給我們的 user 看我們有哪些功能。
-參考 Tour Guide folder 裡面現有的樣本，照他們的 Style 風格。
-
----  
+Notice that a missing result is a useful finding: ask for the boundary of the query, not a confident-sounding substitute.

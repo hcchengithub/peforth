@@ -79,4 +79,12 @@ The conversation transcript is preserved as captured; the explanatory section is
 
 ## Try it
 
-Ask peforth: `檢查這台 Windows 電腦的 Event Log，看看有沒有什麼需要注意的問題。`
+Turn the broad scan into a small investigation. Ask peforth to review a different time window (for example, the last 24 hours) or a different log relevant to a problem you noticed.
+
+Then follow up in stages:
+
+1. Start with a read-only count of Critical and Error events, grouped by provider and event ID. Request only a few representative events so the result stays readable.
+2. Choose one repeated event and ask what its message actually says, whether it recurs, and what evidence would connect it to your symptom. Do not assume that every Error is a user-visible failure.
+3. Ask for a short summary that separates observations, plausible explanations, and unknowns, with one safe next check. Keep the investigation read-only; do not clear logs or change system settings.
+
+A useful challenge is to test the same question with a shorter time range and compare whether the apparent pattern still holds.
