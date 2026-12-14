@@ -6034,3 +6034,58 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
 
     if not stream_response:
         vm.push("\n".join(accumulated_full_text))
+
+
+def _strip_merge_outer_quotes(token: str) -> str:
+    s = str(token or "").strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def parse_ai_merge_args(raw_args: str) -> dict:
+    """Parse interactive `ai-merge <path.sqlite3|dir> [--dry-run]` arguments."""
+    import shlex
+
+    tokens = shlex.split(str(raw_args or "").strip(), posix=False)
+    dry_run = False
+    paths: list[str] = []
+    for tok in tokens:
+        cleaned = _strip_merge_outer_quotes(tok)
+        if cleaned == "--dry-run":
+            dry_run = True
+        elif cleaned.startswith("--"):
+            raise ValueError(f"Unknown ai-merge option: {cleaned!r}")
+        elif cleaned:
+            paths.append(cleaned)
+    if len(paths) != 1:
+        raise ValueError("Usage: ai-merge <path.sqlite3|dir> [--dry-run]")
+    return {"source": paths[0], "dry_run": dry_run}
+
+
+def merge_local_diagnostic_db(vm, options) -> dict:
+    """Merge an external peforth diagnostic SQLite DB (or directory) into the local DB."""
+    if isinstance(options, str):
+        opts = parse_ai_merge_args(options)
+    elif isinstance(options, dict):
+        opts = dict(options)
+    else:
+        raise TypeError("(ai-merge) expects a path string or options dict.")
+
+    source = str(opts.get("source") or opts.get("path") or "").strip()
+    if not source:
+        raise ValueError("Usage: ai-merge <path.sqlite3|dir> [--dry-run]")
+    dry_run = bool(opts.get("dry_run", False))
+
+    try:
+        from diagnostic_log import DB_PROJECT_ID, merge_diagnostic_database
+    except ImportError:
+        from peforth.diagnostic_log import DB_PROJECT_ID, merge_diagnostic_database
+
+    target_db = _diagnostic_db_path(vm)
+    return merge_diagnostic_database(
+        source,
+        target_db,
+        expected_project=DB_PROJECT_ID,
+        dry_run=dry_run,
+    )
