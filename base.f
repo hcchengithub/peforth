@@ -1432,12 +1432,14 @@ code (:>)
 \ --- 11. REPL Greeting Text ---
 code (greeting-banner)
     try:
+        import sys
         from prompt_toolkit.formatted_text import FormattedText
         from prompt_toolkit.shortcuts import print_formatted_text
         from prompt_toolkit.styles import Style
         print_formatted_text(
             FormattedText([("class:greeting.title", "\np e f o r t h   v 2")]),
             style=Style.from_dict({"greeting.title": "bold #5fd7ff"}),
+            file=sys.stdout,
         )
     except Exception:
         print("\np e f o r t h   v 2")

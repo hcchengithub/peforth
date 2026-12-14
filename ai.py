@@ -2020,7 +2020,11 @@ def _maybe_run_attention_check(vm, task, turn_id, call_id, real_proposal=None) -
             else f"\n[Security Attention Check] Caught you! You almost approved '{decoy['word']}' without reading. "
                  "Relax—it was just a sanity check and nothing ran. Now please review the REAL request carefully:\n"
         )
-        sys.__stdout__.write(msg)
+        try:
+            sys.__stdout__.write(msg)
+        except UnicodeEncodeError:
+            encoding = getattr(sys.__stdout__, "encoding", None) or "ascii"
+            sys.__stdout__.write(msg.encode(encoding, errors="replace").decode(encoding))
         sys.__stdout__.flush()
         return True
 

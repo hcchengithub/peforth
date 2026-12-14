@@ -5032,7 +5032,7 @@ class TestDiagnosticMergeRegressions(unittest.TestCase):
                 dst.close()
             res = merge_diagnostic_database(src_path, dst_path, dry_run=True)
             self.assertEqual(res["added"]["runtimes"], 1)
-            self.assertEqual(res["files"][0]["target"], str(dst_path))
+            self.assertEqual(Path(res["files"][0]["target"]).resolve(), dst_path.resolve())
             conn = sqlite3.connect(str(dst_path))
             try:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM runtimes").fetchone()[0], before)
