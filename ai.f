@@ -76,7 +76,7 @@ code model
             info = ai.get_active_provider_info(vm)
             reasoning_str = f" | {info['reasoning']}" if info.get("reasoning") and str(info["reasoning"]).lower() != "none" else ""
             print(f"Active Model: {info['provider']} | {info['model']}{reasoning_str}")
-            print("Available models: " + ", ".join(ai.list_stateless_profiles(vm)))
+            print("Available models:\n" + ai.format_available_models_table(vm))
         except ai.ProvidersConfigError as e:
             print(e)
         return

@@ -1236,6 +1236,55 @@ def get_stateful_config(vm=None) -> dict:
     return st
 
 
+
+def format_available_models_table(vm=None) -> str:
+    """Format configured provider profiles as an aligned, readable table with single-token alias facades."""
+    cfg = load_providers_config(vm)
+    profiles = cfg.get("profiles") or (cfg.get("stateless", {}).get("profiles", {}) if isinstance(cfg.get("stateless"), dict) else {})
+    if not isinstance(profiles, dict) or not profiles:
+        return "No models configured."
+
+    try:
+        active_info = get_active_provider_info(vm)
+    except Exception:
+        active_info = {}
+
+    active_key = ""
+    for k, v in profiles.items():
+        if isinstance(v, dict):
+            if k == active_info.get("name") or k == active_info.get("profile"):
+                active_key = k
+                break
+            if v.get("provider") == active_info.get("provider") and v.get("model") == active_info.get("model"):
+                active_key = k
+                break
+
+    max_k_len = max(len(k) for k in profiles.keys()) if profiles else 25
+    max_m_len = max(len(str(v.get("model", ""))) for v in profiles.values()) if profiles else 20
+    max_k_len = max(max_k_len, len("Profile Key"))
+    max_m_len = max(max_m_len, len("Model"))
+
+    header = f"  {'Profile Key':<{max_k_len}}  {'Model':<{max_m_len}}  Alias (Colon Facade)"
+    sep = f"  {'-' * max_k_len}  {'-' * max_m_len}  {'-' * 22}"
+    rows = []
+
+    for k, v in profiles.items():
+        if not isinstance(v, dict):
+            continue
+        model_name = str(v.get("model", ""))
+        aliases = v.get("aliases", [])
+        if isinstance(aliases, str):
+            aliases = [aliases]
+
+        single_tokens = [str(a).strip() for a in aliases if str(a).strip() and len(str(a).strip().split()) == 1]
+        alias_display = ", ".join(f"{tok} ({tok}:)" for tok in single_tokens) if single_tokens else "-"
+
+        marker = "* " if k == active_key else "  "
+        rows.append(f"{marker}{k:<{max_k_len}}  {model_name:<{max_m_len}}  {alias_display}")
+
+    return f"{header}\n{sep}\n" + "\n".join(rows)
+
+
 def list_stateless_profiles(vm=None) -> list[str]:
     cfg = load_providers_config(vm)
     return list(cfg.get("stateless", {}).get("profiles", {}).keys())
