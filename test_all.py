@@ -4850,6 +4850,241 @@ class TestHttpChatStreamErrorHandling(unittest.TestCase):
         self.assertLess(calls[2], calls[1])
 
 
+class TestDiagnosticDbMachineIdAndMerge(unittest.TestCase):
+    """Verify peforth v3->v4 machine_id migration, idempotent merge, and cross-project guard."""
+
+    def test_v3_to_v4_migration_adds_machine_id_and_application_id(self):
+        from diagnostic_log import (
+            PEFORTH_APPLICATION_ID,
+            SCHEMA_VERSION,
+            DiagnosticLog,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "legacy_v3.sqlite3"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE contents (content_id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL, content_type TEXT NOT NULL, content_text TEXT NOT NULL, content_size INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(content_type, content_hash));
+                    CREATE TABLE runtimes (runtime_id TEXT PRIMARY KEY, process_id INTEGER NOT NULL, parent_process_id INTEGER, environment TEXT NOT NULL, os_name TEXT NOT NULL, hostname TEXT, username TEXT, working_directory TEXT, source_path TEXT, runtime_path TEXT, runtime_version TEXT, git_revision TEXT, started_at TEXT NOT NULL, finished_at TEXT, exit_status TEXT, metadata_json TEXT);
+                    CREATE TABLE turns (turn_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, remote_session_id TEXT, remote_turn_id TEXT, started_at TEXT NOT NULL, ended_at TEXT, prompt_content_id INTEGER, instructions_content_id INTEGER, output_content_id INTEGER, output_status TEXT, status TEXT, error_type TEXT, error_message TEXT, metadata_json TEXT);
+                    CREATE TABLE timeline (event_id INTEGER PRIMARY KEY AUTOINCREMENT, runtime_id TEXT NOT NULL, turn_id TEXT, recorded_at TEXT NOT NULL, monotonic_ns INTEGER NOT NULL, sequence_no INTEGER NOT NULL, event_type TEXT NOT NULL, session_id TEXT, remote_turn_id TEXT, call_id TEXT, operation TEXT, http_method TEXT, url TEXT, http_status INTEGER, local_request_id TEXT, provider_request_id TEXT, elapsed_ms REAL, content_id INTEGER, payload_json TEXT, error_type TEXT, error_message TEXT);
+                    CREATE TABLE local_sessions (session_id TEXT PRIMARY KEY, description TEXT, created_at TEXT, last_active_at TEXT, turn_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+                    PRAGMA user_version = 3;
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            log = DiagnosticLog(db_path, environment="windows")
+            try:
+                self.assertEqual(
+                    int(log.connection.execute("PRAGMA user_version").fetchone()[0]),
+                    SCHEMA_VERSION,
+                )
+                self.assertEqual(
+                    int(log.connection.execute("PRAGMA application_id").fetchone()[0]),
+                    PEFORTH_APPLICATION_ID,
+                )
+                cols = {r["name"] for r in log.connection.execute("PRAGMA table_info(runtimes)").fetchall()}
+                self.assertIn("machine_id", cols)
+                rt = log.start_runtime(hostname="HOME-PC", machine_id="HOME-PC-GUID99")
+                row = log.connection.execute(
+                    "SELECT hostname, machine_id FROM runtimes WHERE runtime_id = ?",
+                    (rt,),
+                ).fetchone()
+                self.assertEqual(row["hostname"], "HOME-PC")
+                self.assertEqual(row["machine_id"], "HOME-PC-GUID99")
+            finally:
+                log.close()
+
+    def test_merge_idempotent_and_rejects_chatlkk_db(self):
+        from diagnostic_log import (
+            CHATLKK_APPLICATION_ID,
+            DiagnosticLog,
+            merge_diagnostic_database,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dst_path = base / "peforth_main.sqlite3"
+            src_path = base / "peforth_laptop.sqlite3"
+            chatlkk_path = base / "chatlkk_other.sqlite3"
+
+            dst = DiagnosticLog(dst_path, environment="windows")
+            try:
+                rt1 = dst.start_runtime(hostname="DESKTOP", machine_id="DESKTOP-G1")
+                p1 = dst.store_content("prompt", "hello world")
+                t1 = dst.start_turn(rt1, prompt_content_id=p1, remote_session_id="local_1111111111111111")
+                dst.finish_turn(t1, output_text="hi", output_status="complete", status="completed")
+                dst.connection.execute(
+                    "INSERT INTO local_sessions (session_id, description, created_at, last_active_at, turn_count, updated_at) "
+                    "VALUES (?, ?, '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', 1, '2026-12-10T00:00:00Z')",
+                    ("local_1111111111111111", "Desktop session"),
+                )
+                dst.connection.commit()
+            finally:
+                dst.close()
+
+            src = DiagnosticLog(src_path, environment="windows")
+            try:
+                rt2 = src.start_runtime(hostname="LAPTOP", machine_id="LAPTOP-G2")
+                p2 = src.store_content("prompt", "hello world")
+                t2 = src.start_turn(rt2, prompt_content_id=p2, remote_session_id="local_2222222222222222")
+                src.finish_turn(t2, output_text="hi from laptop", output_status="complete", status="completed")
+                src.connection.execute(
+                    "INSERT INTO local_sessions (session_id, description, created_at, last_active_at, turn_count, updated_at) "
+                    "VALUES (?, ?, '2026-12-10T00:01:00Z', '2026-12-10T00:01:00Z', 1, '2026-12-10T00:01:00Z')",
+                    ("local_2222222222222222", "Laptop session"),
+                )
+                src.connection.commit()
+            finally:
+                src.close()
+
+            res1 = merge_diagnostic_database(src_path, dst_path)
+            self.assertEqual(res1["added"]["runtimes"], 1)
+            self.assertEqual(res1["added"]["turns"], 1)
+            self.assertEqual(res1["added"]["local_sessions"], 1)
+            self.assertGreaterEqual(res1["skipped"]["contents"], 1)
+
+            res2 = merge_diagnostic_database(src_path, dst_path)
+            self.assertEqual(res2["added"]["runtimes"], 0)
+            self.assertEqual(res2["added"]["turns"], 0)
+            self.assertEqual(res2["added"]["timeline"], 0)
+
+            # Cross-project guard: refuse ChatLKK_CLI database
+            other = DiagnosticLog(chatlkk_path, environment="windows")
+            other.connection.execute(f"PRAGMA application_id = {int(CHATLKK_APPLICATION_ID)}")
+            other.connection.commit()
+            other.close()
+
+            with self.assertRaisesRegex(ValueError, "Cross-project database merging is not allowed"):
+                merge_diagnostic_database(chatlkk_path, dst_path)
+
+
+class TestDiagnosticMergeRegressions(unittest.TestCase):
+    def test_reimport_fills_finished_turn_and_content_mapping(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path, dst_path = Path(tmp) / "source.sqlite3", Path(tmp) / "target.sqlite3"
+            src = DiagnosticLog(src_path, environment="windows")
+            try:
+                rid = src.start_runtime()
+                tid = src.start_turn(rid, remote_session_id="local_test")
+                merge_diagnostic_database(src_path, dst_path)
+                src.finish_turn(tid, output_text="finished answer", output_status="complete", status="completed")
+                res = merge_diagnostic_database(src_path, dst_path)
+                self.assertEqual(res["skipped"]["turns"], 1)
+                dst = DiagnosticLog(dst_path, environment="windows")
+                try:
+                    row = dst.connection.execute(
+                        "SELECT ended_at, status, output_status, output_content_id FROM turns WHERE turn_id = ?", (tid,)
+                    ).fetchone()
+                    self.assertTrue(row["ended_at"])
+                    self.assertEqual(row["status"], "completed")
+                    self.assertEqual(row["output_status"], "complete")
+                    text = dst.connection.execute(
+                        "SELECT content_text FROM contents WHERE content_id = ?", (row["output_content_id"],)
+                    ).fetchone()[0]
+                    self.assertEqual(text, "finished answer")
+                finally:
+                    dst.close()
+            finally:
+                src.close()
+
+    def test_dry_run_does_not_create_or_migrate_target(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path, dst_path = Path(tmp) / "source.sqlite3", Path(tmp) / "nested" / "target.sqlite3"
+            src = DiagnosticLog(src_path, environment="windows")
+            src.start_runtime()
+            src.close()
+            result = merge_diagnostic_database(src_path, dst_path, dry_run=True)
+            self.assertEqual(result["added"]["runtimes"], 1)
+            self.assertFalse(dst_path.parent.exists())
+            conn = sqlite3.connect(str(Path(tmp) / "legacy.sqlite3"))
+            conn.execute("PRAGMA user_version = 3")
+            conn.commit()
+            conn.close()
+            legacy = Path(tmp) / "legacy.sqlite3"
+            before = legacy.read_bytes()
+            with self.assertRaises(Exception):
+                merge_diagnostic_database(src_path, legacy, dry_run=True)
+            self.assertEqual(legacy.read_bytes(), before)
+
+    def test_dry_run_existing_target_preserves_data_and_schema(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path, dst_path = Path(tmp) / "source.sqlite3", Path(tmp) / "target.sqlite3"
+            src = DiagnosticLog(src_path, environment="windows")
+            dst = DiagnosticLog(dst_path, environment="windows")
+            try:
+                src.start_runtime()
+                dst.start_runtime()
+                before = dst.connection.execute("SELECT COUNT(*) FROM runtimes").fetchone()[0]
+            finally:
+                src.close()
+                dst.close()
+            res = merge_diagnostic_database(src_path, dst_path, dry_run=True)
+            self.assertEqual(res["added"]["runtimes"], 1)
+            self.assertEqual(res["files"][0]["target"], str(dst_path))
+            conn = sqlite3.connect(str(dst_path))
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM runtimes").fetchone()[0], before)
+            finally:
+                conn.close()
+
+    def test_identifiable_legacy_source_is_accepted(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path, dst_path = Path(tmp) / "legacy.sqlite3", Path(tmp) / "target.sqlite3"
+            src = DiagnosticLog(src_path, environment="windows")
+            src.start_runtime(source_path="D:/GitHub/peforth/main.py")
+            src.connection.execute("PRAGMA application_id = 0")
+            src.close()
+            res = merge_diagnostic_database(src_path, dst_path)
+            self.assertEqual(res["files"][0]["source_project"], "peforth")
+
+    def test_directory_failure_rolls_back_every_file(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src_dir = base / "sources"
+            src_dir.mkdir()
+            src = DiagnosticLog(src_dir / "a.sqlite3", environment="windows")
+            src.start_runtime()
+            src.close()
+            sqlite3.connect(str(src_dir / "z.sqlite3")).close()
+            dst_path = base / "target.sqlite3"
+            with self.assertRaisesRegex(ValueError, "missing tables"):
+                merge_diagnostic_database(src_dir, dst_path)
+            conn = sqlite3.connect(str(dst_path))
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM runtimes").fetchone()[0], 0)
+            finally:
+                conn.close()
+
+    def test_unidentified_legacy_source_is_rejected(self):
+        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path, dst_path = Path(tmp) / "unknown.sqlite3", Path(tmp) / "target.sqlite3"
+            src = DiagnosticLog(src_path, environment="windows")
+            src.start_runtime(source_path=None, runtime_path=None)
+            src.connection.execute("PRAGMA application_id = 0")
+            src.close()
+            with self.assertRaisesRegex(ValueError, "Cannot identify source database project"):
+                merge_diagnostic_database(src_path, dst_path)
+
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print(" Running peforth Architectural & Self-Test Suite")

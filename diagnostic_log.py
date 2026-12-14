@@ -1,17 +1,24 @@
 """SQLite-backed diagnostic logging for peforth runtimes."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import time
+import tempfile
+from urllib.parse import quote
 import uuid
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+DB_PROJECT_ID = "peforth"
+CHATLKK_APPLICATION_ID = 0x434C4B4B  # "CLKK"
+PEFORTH_APPLICATION_ID = 0x5045464F  # "PEFO"
+DB_APPLICATION_ID = PEFORTH_APPLICATION_ID
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS contents (
@@ -30,6 +37,7 @@ CREATE TABLE IF NOT EXISTS runtimes (
     environment TEXT NOT NULL,
     os_name TEXT NOT NULL,
     hostname TEXT,
+    machine_id TEXT,
     username TEXT,
     working_directory TEXT,
     source_path TEXT,
@@ -87,6 +95,7 @@ CREATE TABLE IF NOT EXISTS timeline (
     FOREIGN KEY (turn_id) REFERENCES turns(turn_id),
     FOREIGN KEY (content_id) REFERENCES contents(content_id)
 );
+CREATE INDEX IF NOT EXISTS idx_runtimes_machine_time ON runtimes(machine_id, started_at, runtime_id);
 CREATE INDEX IF NOT EXISTS idx_turns_runtime_time ON turns(runtime_id, started_at, turn_id);
 CREATE INDEX IF NOT EXISTS idx_turns_session_time ON turns(remote_session_id, started_at, turn_id);
 CREATE INDEX IF NOT EXISTS idx_timeline_runtime_time ON timeline(runtime_id, recorded_at, event_id);
@@ -109,6 +118,73 @@ CREATE TABLE IF NOT EXISTS local_sessions (
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def get_hostname() -> str | None:
+    """Return the host name for diagnostics, using Windows/Unix fallbacks."""
+    try:
+        host = (socket.gethostname() or "").strip()
+        if host:
+            return host
+    except OSError:
+        pass
+    env_host = (os.environ.get("COMPUTERNAME") or "").strip()
+    if env_host:
+        return env_host
+    if hasattr(os, "uname"):
+        try:
+            node = (os.uname().nodename or "").strip()
+            if node:
+                return node
+        except OSError:
+            pass
+    return None
+
+
+def get_windows_machine_guid() -> str | None:
+    """Return Windows MachineGuid from HKLM\\SOFTWARE\\Microsoft\\Cryptography."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Cryptography",
+            0,
+            access,
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            guid = str(value).strip()
+            return guid or None
+    except OSError:
+        return None
+
+
+def get_linux_machine_id() -> str | None:
+    """Return Linux/WSL machine-id from /etc/machine-id or /var/lib/dbus/machine-id."""
+    if os.name == "nt":
+        return None
+    for candidate in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            text = Path(candidate).read_text(encoding="utf-8", errors="ignore").strip()
+            if text:
+                return text
+        except OSError:
+            continue
+    return None
+
+
+def get_machine_id(*, hostname: str | None = None, machine_guid: str | None = None) -> str | None:
+    """Return machine identifier formatted as '<HOSTNAME>-<MachineGuid>' when both exist."""
+    host = (hostname if hostname is not None else get_hostname() or "").strip()
+    if machine_guid is not None:
+        guid = machine_guid.strip()
+    else:
+        guid = (get_windows_machine_guid() or get_linux_machine_id() or "").strip()
+    if host and guid:
+        return f"{host}-{guid}"
+    return host or guid or None
 
 
 class DiagnosticLog:
@@ -147,6 +223,7 @@ class DiagnosticLog:
                 f"database schema version {version} is newer schema version {SCHEMA_VERSION}"
             )
         if version == SCHEMA_VERSION:
+            self._ensure_application_id()
             return
 
         migrations = {1: _SCHEMA, 2: _SCHEMA_V2}
@@ -163,6 +240,17 @@ class DiagnosticLog:
                         self.connection.execute(
                             "ALTER TABLE local_sessions RENAME COLUMN summary TO description"
                         )
+                elif next_version == 4:
+                    cols = {
+                        r["name"]
+                        for r in self.connection.execute("PRAGMA table_info(runtimes)").fetchall()
+                    }
+                    if "machine_id" not in cols:
+                        self.connection.execute("ALTER TABLE runtimes ADD COLUMN machine_id TEXT")
+                    self.connection.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_runtimes_machine_time "
+                        "ON runtimes(machine_id, started_at, runtime_id)"
+                    )
                 else:
                     script = migrations.get(next_version)
                     if script is None:
@@ -173,9 +261,21 @@ class DiagnosticLog:
                 self.connection.execute(f"PRAGMA user_version = {next_version}")
                 version = next_version
             self.connection.commit()
+            self._ensure_application_id()
         except Exception:
             self.connection.rollback()
             raise
+
+    def _ensure_application_id(self) -> None:
+        """Stamp SQLite PRAGMA application_id for project identity if currently unset."""
+        cur_app_id = int(self.connection.execute("PRAGMA application_id").fetchone()[0])
+        if cur_app_id == 0:
+            self.connection.execute(f"PRAGMA application_id = {int(DB_APPLICATION_ID)}")
+        elif cur_app_id != DB_APPLICATION_ID:
+            other = "chatlkk_cli" if cur_app_id == CHATLKK_APPLICATION_ID else f"0x{cur_app_id:08X}"
+            raise ValueError(
+                f"Refusing to open '{other}' database as '{DB_PROJECT_ID}' (application_id mismatch)."
+            )
 
     def _set_busy_timeout_for_deadline(self, deadline_ns: int) -> None:
         remaining_ns = deadline_ns - time.monotonic_ns()
@@ -218,17 +318,20 @@ class DiagnosticLog:
     def start_runtime(self, *, process_id: int | None = None, runtime_id: str | None = None,
                       source_path: str | None = None, runtime_path: str | None = None,
                       runtime_version: str | None = None, git_revision: str | None = None,
+                      hostname: str | None = None, machine_id: str | None = None,
                       metadata: dict | None = None) -> str:
         runtime_id = runtime_id or str(uuid.uuid4())
+        resolved_host = hostname if hostname is not None else get_hostname()
+        resolved_machine_id = machine_id if machine_id is not None else get_machine_id(hostname=resolved_host)
         with self._write_transaction():
             self.connection.execute(
                 """INSERT INTO runtimes
                 (runtime_id, process_id, parent_process_id, environment, os_name,
-                 hostname, username, working_directory, source_path, runtime_path,
+                 hostname, machine_id, username, working_directory, source_path, runtime_path,
                  runtime_version, git_revision, started_at, metadata_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (runtime_id, process_id if process_id is not None else os.getpid(),
-                 os.getppid(), self.environment, os.name, os.uname().nodename if hasattr(os, "uname") else None,
+                 os.getppid(), self.environment, os.name, resolved_host, resolved_machine_id,
                  os.environ.get("USERNAME") or os.environ.get("USER"), str(Path.cwd()),
                  source_path, runtime_path, runtime_version, git_revision, _now(),
                  json.dumps(metadata or {}, ensure_ascii=False)),
@@ -781,4 +884,421 @@ class DiagnosticLog:
         self.connection.close()
 
 
-__all__ = ["DiagnosticLog", "SCHEMA_VERSION"]
+def detect_database_project(connection: sqlite3.Connection) -> str | None:
+    """Identify whether a diagnostic SQLite DB belongs to 'peforth' or 'chatlkk_cli'."""
+    app_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+    if app_id == PEFORTH_APPLICATION_ID:
+        return "peforth"
+    if app_id == CHATLKK_APPLICATION_ID:
+        return "chatlkk_cli"
+    if app_id != 0:
+        return f"unknown(0x{app_id:08X})"
+
+    tables = {
+        str(r[0])
+        for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    if "es_sync_state" in tables:
+        return "chatlkk_cli"
+
+    if "runtimes" in tables:
+        rt_cols = {str(r[1]) for r in connection.execute("PRAGMA table_info(runtimes)").fetchall()}
+        if "user_email" in rt_cols:
+            return "chatlkk_cli"
+        path_cols = [c for c in ("runtime_path", "source_path") if c in rt_cols]
+        if not path_cols:
+            return None
+        col_sql = ", ".join(path_cols)
+        where_sql = " OR ".join(f"{c} IS NOT NULL" for c in path_cols)
+        rows = connection.execute(
+            f"SELECT {col_sql} FROM runtimes WHERE {where_sql} LIMIT 20"
+        ).fetchall()
+        saw_chatlkk = False
+        saw_peforth = False
+        for r in rows:
+            combined = " ".join(str(v or "") for v in r).lower()
+            if "chatlkk" in combined:
+                saw_chatlkk = True
+            elif "peforth" in combined:
+                saw_peforth = True
+        if saw_chatlkk and not saw_peforth:
+            return "chatlkk_cli"
+        if saw_peforth and not saw_chatlkk:
+            return "peforth"
+    return None
+
+
+def _validate_merge_source_connection(
+    src_conn: sqlite3.Connection,
+    *,
+    expected_project: str,
+) -> str | None:
+    """Verify source DB has required diagnostic tables and matches expected_project."""
+    tables = {
+        str(r[0])
+        for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    }
+    required = ("contents", "runtimes", "turns", "timeline", "local_sessions")
+    missing = [t for t in required if t not in tables]
+    if missing:
+        raise ValueError(
+            f"Source is not a valid diagnostic database (missing tables: {', '.join(missing)})"
+        )
+
+    detected = detect_database_project(src_conn)
+    if detected is None:
+        raise ValueError("Cannot identify source database project (missing application_id and unambiguous legacy identity).")
+    if detected != expected_project:
+        raise ValueError(
+            f"Refusing to merge '{detected}' database into '{expected_project}' database. "
+            "Cross-project database merging is not allowed."
+        )
+    return detected
+
+
+def _merge_single_sqlite_file(
+    src_path: Path,
+    dst_log: DiagnosticLog,
+    *,
+    expected_project: str,
+) -> dict:
+    """Merge one source into the caller-owned destination transaction."""
+    src_resolved = src_path.expanduser().resolve()
+    dst_resolved = dst_log.path.expanduser().resolve()
+    if not src_resolved.is_file():
+        raise FileNotFoundError(f"Source database not found: {src_resolved}")
+    if src_resolved == dst_resolved:
+        raise ValueError("Cannot merge a database into itself.")
+
+    uri = f"file:{quote(str(src_resolved), safe='/:')}?mode=ro"
+    src_conn = sqlite3.connect(uri, uri=True, timeout=5.0)
+    src_conn.row_factory = sqlite3.Row
+    try:
+        source_project = _validate_merge_source_connection(
+            src_conn, expected_project=expected_project
+        )
+
+        dst_conn = dst_log.connection
+        added = {
+            "contents": 0,
+            "runtimes": 0,
+            "turns": 0,
+            "timeline": 0,
+            "local_sessions": 0,
+        }
+        skipped = {k: 0 for k in added}
+
+        # 1. contents (deduplicated by (content_type, content_hash))
+        content_id_map: dict[int, int] = {}
+        for row in src_conn.execute(
+            "SELECT content_id, content_hash, content_type, content_text, content_size, created_at "
+            "FROM contents ORDER BY content_id ASC"
+        ):
+            old_id = int(row["content_id"])
+            existing = dst_conn.execute(
+                "SELECT content_id FROM contents WHERE content_type = ? AND content_hash = ?",
+                (row["content_type"], row["content_hash"]),
+            ).fetchone()
+            if existing is not None:
+                content_id_map[old_id] = int(existing["content_id"])
+                skipped["contents"] += 1
+            else:
+                cur = dst_conn.execute(
+                    """
+                    INSERT INTO contents
+                    (content_hash, content_type, content_text, content_size, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["content_hash"],
+                        row["content_type"],
+                        row["content_text"],
+                        row["content_size"],
+                        row["created_at"],
+                    ),
+                )
+                content_id_map[old_id] = int(cur.lastrowid)
+                added["contents"] += 1
+
+        # 2. runtimes (globally unique runtime_id UUID)
+        src_rt_cols = {str(r["name"]) for r in src_conn.execute("PRAGMA table_info(runtimes)").fetchall()}
+        dst_rt_cols = [str(r["name"]) for r in dst_conn.execute("PRAGMA table_info(runtimes)").fetchall()]
+        common_rt_cols = [c for c in dst_rt_cols if c in src_rt_cols]
+        rt_col_sql = ", ".join(common_rt_cols)
+        rt_ph_sql = ", ".join("?" for _ in common_rt_cols)
+        involved_runtime_ids: set[str] = set()
+        for row in src_conn.execute(f"SELECT {rt_col_sql} FROM runtimes"):
+            rid = str(row["runtime_id"])
+            involved_runtime_ids.add(rid)
+            cur = dst_conn.execute(
+                f"INSERT OR IGNORE INTO runtimes ({rt_col_sql}) VALUES ({rt_ph_sql})",
+                tuple(row[c] for c in common_rt_cols),
+            )
+            if cur.rowcount > 0:
+                added["runtimes"] += 1
+            else:
+                skipped["runtimes"] += 1
+                if "finished_at" in src_rt_cols and row["finished_at"]:
+                    dst_conn.execute(
+                        """
+                        UPDATE runtimes
+                        SET finished_at = COALESCE(finished_at, ?),
+                            exit_status = COALESCE(exit_status, ?)
+                        WHERE runtime_id = ?
+                        """,
+                        (
+                            row["finished_at"],
+                            row["exit_status"] if "exit_status" in src_rt_cols else None,
+                            rid,
+                        ),
+                    )
+
+        # 3. turns (globally unique turn_id UUID, remapping content_id FKs)
+        src_turn_cols = {str(r["name"]) for r in src_conn.execute("PRAGMA table_info(turns)").fetchall()}
+        dst_turn_cols = [str(r["name"]) for r in dst_conn.execute("PRAGMA table_info(turns)").fetchall()]
+        common_turn_cols = [c for c in dst_turn_cols if c in src_turn_cols]
+        turn_col_sql = ", ".join(common_turn_cols)
+        turn_ph_sql = ", ".join("?" for _ in common_turn_cols)
+        fk_turn_cols = {"prompt_content_id", "instructions_content_id", "output_content_id"}
+        affected_sessions: set[str] = set()
+        for row in src_conn.execute(f"SELECT {turn_col_sql} FROM turns"):
+            vals = []
+            for c in common_turn_cols:
+                v = row[c]
+                if c in fk_turn_cols and v is not None:
+                    v = content_id_map.get(int(v))
+                vals.append(v)
+            cur = dst_conn.execute(
+                f"INSERT OR IGNORE INTO turns ({turn_col_sql}) VALUES ({turn_ph_sql})",
+                tuple(vals),
+            )
+            if cur.rowcount > 0:
+                added["turns"] += 1
+                if "remote_session_id" in src_turn_cols and row["remote_session_id"]:
+                    affected_sessions.add(str(row["remote_session_id"]))
+            else:
+                skipped["turns"] += 1
+                # Fill missing fields from a later snapshot without overwriting
+                # values already present in the destination.
+                fill_cols = [c for c in common_turn_cols if c not in {"turn_id", "runtime_id", "started_at"}]
+                if fill_cols:
+                    dst_conn.execute(
+                        "UPDATE turns SET " + ", ".join(
+                            f"{c} = COALESCE({c}, ?)" for c in fill_cols
+                        ) + " WHERE turn_id = ?",
+                        tuple(vals[common_turn_cols.index(c)] for c in fill_cols) + (row["turn_id"],),
+                    )
+                    if "remote_session_id" in fill_cols and row["remote_session_id"]:
+                        affected_sessions.add(str(row["remote_session_id"]))
+
+        # 4. timeline (deduplicated by (runtime_id, sequence_no), remapping content_id)
+        existing_events: set[tuple[str, int]] = set()
+        if involved_runtime_ids:
+            rids = sorted(involved_runtime_ids)
+            for i in range(0, len(rids), 400):
+                chunk = rids[i : i + 400]
+                ph = ", ".join("?" for _ in chunk)
+                for erow in dst_conn.execute(
+                    f"SELECT runtime_id, sequence_no FROM timeline WHERE runtime_id IN ({ph})",
+                    tuple(chunk),
+                ):
+                    existing_events.add((str(erow["runtime_id"]), int(erow["sequence_no"])))
+
+        src_tl_cols = {str(r["name"]) for r in src_conn.execute("PRAGMA table_info(timeline)").fetchall()}
+        dst_tl_cols = [
+            str(r["name"])
+            for r in dst_conn.execute("PRAGMA table_info(timeline)").fetchall()
+            if str(r["name"]) != "event_id"
+        ]
+        common_tl_cols = [c for c in dst_tl_cols if c in src_tl_cols]
+        tl_col_sql = ", ".join(common_tl_cols)
+        tl_ph_sql = ", ".join("?" for _ in common_tl_cols)
+        for row in src_conn.execute(f"SELECT {tl_col_sql} FROM timeline ORDER BY event_id ASC"):
+            key = (str(row["runtime_id"]), int(row["sequence_no"]))
+            if key in existing_events:
+                skipped["timeline"] += 1
+                continue
+            vals = []
+            for c in common_tl_cols:
+                v = row[c]
+                if c == "content_id" and v is not None:
+                    v = content_id_map.get(int(v))
+                vals.append(v)
+            dst_conn.execute(
+                f"INSERT INTO timeline ({tl_col_sql}) VALUES ({tl_ph_sql})",
+                tuple(vals),
+            )
+            existing_events.add(key)
+            added["timeline"] += 1
+
+        # 5. local_sessions (merge metadata and recompute turn_count from turns)
+        src_ls_cols = {str(r["name"]) for r in src_conn.execute("PRAGMA table_info(local_sessions)").fetchall()}
+        desc_col = "description" if "description" in src_ls_cols else "summary"
+        for row in src_conn.execute(
+            f"SELECT session_id, {desc_col} AS description, created_at, last_active_at, turn_count, updated_at "
+            "FROM local_sessions"
+        ):
+            sid = str(row["session_id"])
+            affected_sessions.add(sid)
+            existing = dst_conn.execute(
+                "SELECT description, created_at, last_active_at, updated_at FROM local_sessions WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            if existing is None:
+                dst_conn.execute(
+                    """
+                    INSERT INTO local_sessions
+                    (session_id, description, created_at, last_active_at, turn_count, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sid,
+                        row["description"],
+                        row["created_at"],
+                        row["last_active_at"],
+                        row["turn_count"],
+                        row["updated_at"] or _now(),
+                    ),
+                )
+                added["local_sessions"] += 1
+            else:
+                skipped["local_sessions"] += 1
+                new_created = min(
+                    [v for v in (existing["created_at"], row["created_at"]) if v],
+                    default=existing["created_at"],
+                )
+                new_active = max(
+                    [v for v in (existing["last_active_at"], row["last_active_at"]) if v],
+                    default=existing["last_active_at"],
+                )
+                new_desc = existing["description"] or row["description"]
+                dst_conn.execute(
+                    """
+                    UPDATE local_sessions
+                    SET description = ?, created_at = ?, last_active_at = ?, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (new_desc, new_created, new_active, _now(), sid),
+                )
+
+        for sid in affected_sessions:
+            cnt_row = dst_conn.execute(
+                "SELECT COUNT(*) AS c FROM turns WHERE remote_session_id = ?",
+                (sid,),
+            ).fetchone()
+            if cnt_row is not None:
+                dst_conn.execute(
+                    "UPDATE local_sessions SET turn_count = ? WHERE session_id = ?",
+                    (int(cnt_row["c"]), sid),
+                )
+
+
+        return {
+            "source": str(src_resolved),
+            "target": str(dst_resolved),
+            "project": expected_project,
+            "source_project": source_project,
+            "added": added,
+            "skipped": skipped,
+        }
+    finally:
+        src_conn.close()
+
+
+def merge_diagnostic_database(
+    source_path: str | os.PathLike[str],
+    target_path: str | os.PathLike[str],
+    *,
+    expected_project: str = DB_PROJECT_ID,
+    dry_run: bool = False,
+    environment: str | None = None,
+) -> dict:
+    """Merge a SQLite diagnostics file (or directory of *.sqlite3 files) into target_path."""
+    src = Path(source_path).expanduser().resolve()
+    dst = Path(target_path).expanduser().resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"Merge source not found: {src}")
+
+    if src.is_dir():
+        files = sorted(
+            p.resolve()
+            for p in src.glob("*.sqlite3")
+            if p.is_file() and p.resolve() != dst
+        )
+        if not files:
+            raise FileNotFoundError(f"No .sqlite3 files found in directory: {src}")
+    else:
+        files = [src]
+    if src.is_file() and src == dst:
+        raise ValueError("Cannot merge a database into itself.")
+
+    env = environment or ("windows" if os.name == "nt" else "wsl")
+    # Stage dry-runs in a private database; opening DiagnosticLog on the real
+    # destination could create it, migrate its schema or change its journal mode.
+    with tempfile.TemporaryDirectory() if dry_run else nullcontext() as staging:
+        work_path = Path(staging) / "simulation.sqlite3" if dry_run else dst
+        if dry_run and dst.exists():
+            uri = f"file:{quote(str(dst), safe='/:')}?mode=ro"
+            source = sqlite3.connect(uri, uri=True)
+            try:
+                copy = sqlite3.connect(str(work_path))
+                try:
+                    source.backup(copy)
+                finally:
+                    copy.close()
+            finally:
+                source.close()
+        dst_log = DiagnosticLog(work_path, environment=env)
+        try:
+            total_added = {k: 0 for k in ("contents", "runtimes", "turns", "timeline", "local_sessions")}
+            total_skipped = {k: 0 for k in total_added}
+            per_file: list[dict] = []
+            conn = dst_log.connection
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for fpath in files:
+                    res = _merge_single_sqlite_file(
+                        fpath, dst_log, expected_project=expected_project,
+                    )
+                    res["target"] = str(dst)
+                    res["dry_run"] = bool(dry_run)
+                    per_file.append(res)
+                    for k in total_added:
+                        total_added[k] += res["added"].get(k, 0)
+                        total_skipped[k] += res["skipped"].get(k, 0)
+                if dry_run:
+                    conn.rollback()
+                else:
+                    conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            return {
+                "source": str(src),
+                "target": str(dst),
+                "project": expected_project,
+                "dry_run": bool(dry_run),
+                "files_merged": len(per_file),
+                "added": total_added,
+                "skipped": total_skipped,
+                "files": per_file,
+            }
+        finally:
+            dst_log.close()
+
+
+__all__ = [
+    "CHATLKK_APPLICATION_ID",
+    "DB_APPLICATION_ID",
+    "DB_PROJECT_ID",
+    "DiagnosticLog",
+    "PEFORTH_APPLICATION_ID",
+    "SCHEMA_VERSION",
+    "detect_database_project",
+    "get_hostname",
+    "get_linux_machine_id",
+    "get_machine_id",
+    "get_windows_machine_guid",
+    "merge_diagnostic_database",
+]
