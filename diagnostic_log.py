@@ -573,11 +573,14 @@ class DiagnosticLog:
                 e.event_type,
                 e.call_id,
                 e.operation,
+                e.content_id,
+                c.content_text,
                 e.payload_json,
                 e.recorded_at,
                 e.sequence_no
             FROM timeline e
             JOIN turns t ON t.turn_id = e.turn_id
+            LEFT JOIN contents c ON c.content_id = e.content_id
             WHERE t.remote_session_id = ?
             ORDER BY t.started_at ASC, e.sequence_no ASC, e.event_id ASC
             """,
@@ -741,10 +744,13 @@ class DiagnosticLog:
                 e.event_type,
                 e.call_id,
                 e.operation,
+                e.content_id,
+                c.content_text,
                 e.payload_json,
                 e.recorded_at,
                 e.sequence_no
             FROM timeline e
+            LEFT JOIN contents c ON c.content_id = e.content_id
             WHERE e.turn_id IN ({placeholders})
             ORDER BY e.sequence_no ASC, e.event_id ASC
             """,

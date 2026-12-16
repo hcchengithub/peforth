@@ -1810,7 +1810,8 @@ def _current_diagnostic_session_id(vm) -> str | None:
 
 def _log_event(vm, event_type, turn_id=None, *, payload=None, call_id=None,
                operation=None, http_method=None, url=None, http_status=None,
-               elapsed_ms=None, error=None, error_message=None, session_id=None):
+               elapsed_ms=None, content_id=None, error=None, error_message=None,
+               session_id=None):
     """Append a diagnostic event to the timeline table if logging is enabled."""
     logger = vm.host.get("diagnostic_log")
     runtime_id = vm.host.get("diagnostic_runtime_id")
@@ -1826,6 +1827,7 @@ def _log_event(vm, event_type, turn_id=None, *, payload=None, call_id=None,
             url=url,
             http_status=http_status,
             elapsed_ms=elapsed_ms,
+            content_id=content_id,
             payload=payload,
             error_type=type(error).__name__ if error is not None else None,
             error_message=(
@@ -1836,6 +1838,37 @@ def _log_event(vm, event_type, turn_id=None, *, payload=None, call_id=None,
         )
     except Exception:
         return None
+
+
+def _log_tool_result_submitted(vm, turn_id, call_id, operation, result_text):
+    """Store a byte-bounded tool result in contents (deduplicated) and log tool_result_submitted."""
+    logger = vm.host.get("diagnostic_log")
+    runtime_id = vm.host.get("diagnostic_runtime_id")
+    if logger is None or runtime_id is None:
+        return None
+    text = result_text if isinstance(result_text, str) else ("" if result_text is None else str(result_text))
+    max_bytes = int(vm.host.get("diagnostic_max_output_bytes", 262144) or 0)
+    stored_text, was_truncated, orig_bytes = _truncate_text_by_bytes(text, max_bytes)
+    content_id = None
+    try:
+        content_id = logger.store_content("tool_result", stored_text)
+    except Exception:
+        content_id = None
+    payload = None
+    if was_truncated:
+        payload = {
+            "truncated": True,
+            "original_bytes": orig_bytes,
+            "stored_bytes": len(stored_text.encode("utf-8", errors="replace")),
+        }
+    return _log_event(
+        vm, "tool_result_submitted",
+        turn_id=turn_id,
+        call_id=call_id,
+        operation=operation,
+        content_id=content_id,
+        payload=payload,
+    )
 
 
 def _truncate_text_by_bytes(text: str, max_bytes: int) -> tuple[str, bool, int]:
@@ -3070,6 +3103,8 @@ def reconstruct_local_session_timeline(session_id: str, *, vm=None) -> list[dict
 
                 # Match execution result
                 res_content = "{}"
+                forth_res_content = None
+                submitted_content = None
                 fin_ts = None
                 j = i + 1
                 while j < len(turn_events):
@@ -3082,16 +3117,30 @@ def reconstruct_local_session_timeline(session_id: str, *, vm=None) -> list[dict
                                     f_payload = json.loads(nev["payload_json"]) if isinstance(nev["payload_json"], str) else (nev["payload_json"] or {})
                                 except Exception:
                                     f_payload = {}
-                            res_content = json.dumps({
+                            forth_res_content = json.dumps({
                                 "stdout": f_payload.get("stdout", ""),
                                 "error": f_payload.get("error")
                             }, ensure_ascii=False)
                             if nev.get("recorded_at"):
                                 fin_ts = format_description_time(nev["recorded_at"])
                         elif nev.get("event_type") == "tool_result_submitted":
+                            if nev.get("content_text") is not None:
+                                submitted_content = nev["content_text"]
                             if fin_ts is None and nev.get("recorded_at"):
                                 fin_ts = format_description_time(nev["recorded_at"])
                     j += 1
+
+                if submitted_content is not None:
+                    if op == "peforth_run_forth" and forth_res_content is not None:
+                        try:
+                            parsed_sub = json.loads(submitted_content)
+                            res_content = submitted_content if isinstance(parsed_sub, dict) else forth_res_content
+                        except Exception:
+                            res_content = forth_res_content
+                    else:
+                        res_content = submitted_content
+                elif forth_res_content is not None:
+                    res_content = forth_res_content
 
                 tool_msg = {
                     "role": "tool",
@@ -3273,15 +3322,28 @@ def get_ai_context(vm) -> dict:
         }
     else:
         local_id = vm.host.get("ai_local_session_id") or _ensure_local_session_id(vm)
+        raw_messages = vm.host.get("ai_messages") or []
         if with_timeline and local_id:
             timeline_items = reconstruct_local_session_timeline(local_id, vm=vm)
             if timeline_items:
+                in_mem_tool_results = {
+                    m.get("tool_call_id"): m.get("content")
+                    for m in raw_messages
+                    if isinstance(m, dict)
+                    and m.get("role") == "tool"
+                    and m.get("tool_call_id")
+                    and m.get("content") is not None
+                }
+                if in_mem_tool_results:
+                    for it in timeline_items:
+                        if isinstance(it, dict) and it.get("role") == "tool":
+                            cid = it.get("tool_call_id")
+                            if cid in in_mem_tool_results:
+                                it["content"] = in_mem_tool_results[cid]
                 items = timeline_items
             else:
-                raw_messages = vm.host.get("ai_messages") or []
                 items = copy.deepcopy(raw_messages)
         else:
-            raw_messages = vm.host.get("ai_messages") or []
             items = copy.deepcopy(raw_messages)
 
         provider_info = get_active_provider_info(vm)
@@ -4890,12 +4952,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.stdout.write(f"\n[AI Tool] Searching dictionary for: {query!r}...\n")
                             sys.stdout.flush()
                         result_data = tool_search_words(vm, query)
+                        result_json = json.dumps(result_data, ensure_ascii=False)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
-                            json.dumps(result_data, ensure_ascii=False),
+                            result_json,
                         )
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "switch_provider":
                         target = args.get("provider_or_model", "")
@@ -4906,12 +4968,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         if stream_response:
                             sys.stdout.write(f"\n{msg}\n")
                             sys.stdout.flush()
+                        result_json = json.dumps({"success": ok, "message": msg}, ensure_ascii=False)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, ok,
-                            json.dumps({"success": ok, "message": msg}, ensure_ascii=False),
+                            result_json,
                         )
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_search_sessions":
                         session_query = args.get("query")
@@ -4923,17 +4985,18 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                                 session_id=target_session_id,
                                 limit=result_limit,
                             )
+                            result_json = json.dumps(exec_result, ensure_ascii=False)
                             _submit_agents_tool_result(
                                 session_id, act_turn_id, call_id, True,
-                                json.dumps(exec_result, ensure_ascii=False),
+                                result_json,
                             )
                         except Exception as e:
+                            result_json = f"{type(e).__name__}: {e}"
                             _submit_agents_tool_result(
                                 session_id, act_turn_id, call_id, False,
-                                f"{type(e).__name__}: {e}",
+                                result_json,
                             )
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_read_skill":
                         skill_name = args.get("skill_name", "")
@@ -4943,12 +5006,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.stdout.write(f"\n[AI Tool] Reading skill: {target_disp}...\n")
                             sys.stdout.flush()
                         result_data = tool_read_skill(vm, skill_name, file_path)
+                        result_json = json.dumps(result_data, ensure_ascii=False)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
-                            json.dumps(result_data, ensure_ascii=False),
+                            result_json,
                         )
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_run_forth":
                         source = normalize_forth_source(args.get("source", ""))
@@ -5028,17 +5091,19 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             "dstack": [repr(x) for x in vm.dstack],
                             "error": error_msg,
                         }
+                        result_json = json.dumps(exec_result, ensure_ascii=False)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
-                            json.dumps(exec_result, ensure_ascii=False),
+                            result_json,
                         )
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
                     else:
+                        unknown_msg = f"Unknown tool: {fn_name}"
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, False,
-                            f"Unknown tool: {fn_name}",
+                            unknown_msg,
                         )
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, unknown_msg)
             elif kind in ("error", "agent.session.failed", "agent.session.turn.failed", "agent.session.turn.cancelled"):
                 detail = event.get("error") or event.get("turn", {}).get("error") or event
                 raise RuntimeError(f"Agents API {kind}: {detail}")
@@ -5862,14 +5927,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.flush()
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         result_data = tool_search_words(vm, query)
+                        result_json = json.dumps(result_data, ensure_ascii=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(result_data, ensure_ascii=False),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "switch_provider":
                         target = args.get("provider_or_model", "")
@@ -5888,14 +5953,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.write(f"\n{msg}\n")
                             sys.stdout.flush()
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        result_json = json.dumps({"success": ok, "message": msg}, ensure_ascii=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps({"success": ok, "message": msg}, ensure_ascii=False),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_search_sessions":
                         allowed_arguments = {"query", "session_id", "limit"}
@@ -5920,14 +5985,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             except Exception as e:
                                 exec_result = {"error": f"{type(e).__name__}: {e}"}
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        result_json = json.dumps(exec_result, ensure_ascii=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(exec_result, ensure_ascii=False),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_read_skill":
                         skill_name = args.get("skill_name", "")
@@ -5938,14 +6003,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.flush()
                         result_data = tool_read_skill(vm, skill_name, file_path)
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        result_json = json.dumps(result_data, ensure_ascii=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(result_data, ensure_ascii=False),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
 
                     elif fn_name == "peforth_run_forth":
                         source = normalize_forth_source(args.get("source", ""))
@@ -6029,24 +6094,24 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             "error": error_msg
                         }
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        result_json = json.dumps(exec_result, ensure_ascii=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(exec_result, ensure_ascii=False),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
                     else:
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        result_json = json.dumps({"error": f"Unknown tool: {fn_name}"})
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps({"error": f"Unknown tool: {fn_name}"}),
+                            "content": result_json,
                             "timestamp": tool_now,
                         })
-                        _log_event(vm, "tool_result_submitted", turn_id=turn_id,
-                                   call_id=call_id, operation=fn_name)
+                        _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
                 # Continue loop to stream the assistant's follow-up
                 continue
             else:

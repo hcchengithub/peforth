@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>peforth 心智圖：從入門到進階</title>
+<style>
+:root{
+  --bg:#f5f6f8; --panel:#ffffff; --ink:#1b2330; --muted:#566173; --line:#d6dce5;
+  --btn:#eceff4; --btn-h:#dfe4ec; --accent:#0b7285;
+  --fill-s:70%; --fill-l:95%; --stroke-l:45%; --text-l:20%; --chip-l:87%;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#11151b; --panel:#1a2029; --ink:#e9edf3; --muted:#a0abba; --line:#2d3643;
+    --btn:#232b37; --btn-h:#2f3948; --accent:#66d9e8;
+    --fill-s:36%; --fill-l:18%; --stroke-l:62%; --text-l:91%; --chip-l:29%;
+  }
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  display:flex;flex-direction:column;height:100vh;height:100dvh;
+  background:var(--bg);color:var(--ink);
+  font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif;
+}
+header{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px 24px;
+  padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line);
+}
+h1{margin:0;font-size:18px;line-height:1.3}
+.brand p{margin:2px 0 0;font-size:13px;color:var(--muted)}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-left:auto}
+.lbl{font-size:13px;color:var(--muted);margin-right:2px}
+.sep{width:1px;height:20px;background:var(--line);margin:0 6px}
+button{
+  font:inherit;font-size:13px;line-height:1;padding:8px 13px;border-radius:999px;
+  border:1px solid var(--line);background:var(--btn);color:var(--ink);cursor:pointer;
+}
+button:hover{background:var(--btn-h)}
+button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+main{flex:1;min-height:0;position:relative}
+svg{
+  display:block;width:100%;height:100%;cursor:grab;touch-action:none;
+  user-select:none;-webkit-user-select:none;
+  font-family:"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif;
+}
+svg.grabbing{cursor:grabbing}
+footer{
+  padding:7px 18px;font-size:12px;color:var(--muted);
+  background:var(--panel);border-top:1px solid var(--line);
+}
+.link{fill:none;stroke:hsl(var(--h),50%,var(--stroke-l));stroke-width:1.8;opacity:.75}
+.node text{dominant-baseline:central}
+.node .box{fill:hsl(var(--h),var(--fill-s),var(--fill-l));stroke:hsl(var(--h),50%,var(--stroke-l));stroke-width:1}
+.node .t{fill:hsl(var(--h),30%,var(--text-l))}
+.node .note{fill:var(--muted)}
+.node .chip{fill:hsl(var(--h),45%,var(--chip-l))}
+.node .code{fill:hsl(var(--h),30%,var(--text-l));font-size:13px;font-family:"Cascadia Code",Consolas,"SF Mono",Menlo,monospace}
+.d0 .box{fill:var(--ink);stroke:none}
+.d0 .t{fill:var(--bg)}
+.d0 .note{fill:var(--bg);opacity:.78}
+.d1 .box{fill:hsl(var(--h),50%,34%);stroke:none}
+.d1 .t{fill:#fff}
+.d1 .badge{fill:rgba(255,255,255,.22)}
+.d1 .bt{fill:#fff;font-size:11px;font-weight:600}
+.tog{cursor:pointer;outline:none}
+.tog .tg{fill:var(--panel);stroke:hsl(var(--h),50%,var(--stroke-l));stroke-width:1.5}
+.tog .tgt{fill:hsl(var(--h),30%,var(--text-l));font-size:11px;font-weight:600}
+.tog:hover .tg{fill:hsl(var(--h),45%,var(--chip-l))}
+.tog:focus-visible .box{stroke:var(--accent);stroke-width:3}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>peforth 心智圖</h1>
+    <p>從入門到進階，全程用說的，不必懂 Forth</p>
+  </div>
+  <nav aria-label="心智圖控制">
+    <span class="lbl">學習路徑</span>
+    <button type="button" data-lv="0">① 入門</button>
+    <button type="button" data-lv="1">② 日常</button>
+    <button type="button" data-lv="2">③ 熟練</button>
+    <button type="button" data-lv="3">④ 進階</button>
+    <span class="sep"></span>
+    <button type="button" id="all">全部展開</button>
+    <button type="button" id="none">全部收合</button>
+    <span class="sep"></span>
+    <button type="button" id="zo" aria-label="縮小">－</button>
+    <button type="button" id="zi" aria-label="放大">＋</button>
+    <button type="button" id="fit">置中</button>
+  </nav>
+</header>
+<main>
+  <svg id="map" aria-label="peforth 使用者心智圖"><g id="view"></g></svg>
+  <noscript><p style="padding:18px">這份心智圖需要啟用 JavaScript 才能顯示。</p></noscript>
+</main>
+<footer>點主題可展開或收合　·　拖曳移動畫面　·　滾輪縮放　·　斜線開頭的是在 chat&gt; 提示下輸入的指令</footer>
+
+<script>
+(function(){
+"use strict";
+
+const LEVELS = ["入門","日常","熟練","進階"];
+
+const ROOT = {t:"peforth", n:"用說的，AI 幫你做", hue:210, ch:[
+
+  {t:"🌱 認識 peforth", lv:0, hue:150, ch:[
+    {t:"說出想做的事，AI 動手完成"},
+    {t:"不必會寫程式，也不必懂 Forth"},
+    {t:"AI 直接在你的電腦上工作", n:"查狀態、跑指令、處理檔案"},
+    {t:"有風險的動作，一定先問過你"}
+  ]},
+
+  {t:"🚀 第一次啟動", lv:0, hue:170, ch:[
+    {t:"開啟終端機，輸入", c:"f"},
+    {t:"看到這個提示就能直接打字", c:"chat>"},
+    {t:"第一句話可以這樣問", ch:[
+      {t:"「我需要懂 Forth 嗎？」"},
+      {t:"「你能幫我做哪些事？」"},
+      {t:"「檢查這台電腦的 GPU 狀態」"}
+    ]},
+    {t:"看說明", c:"/help"},
+    {t:"離開", c:"/bye"},
+    {t:"沒有出現 chat> 提示？", n:"還沒設定 AI 金鑰；在 .env 設定後重新啟動"}
+  ]},
+
+  {t:"⌨️ 輸入小技巧", lv:0, hue:190, ch:[
+    {t:"送出", c:"Enter"},
+    {t:"換行，一次寫好幾行", c:"Ctrl+J", n:"也可以用 Alt+Enter"},
+    {t:"清掉正在輸入的內容", c:"Esc"},
+    {t:"自動補完", c:"Tab"},
+    {t:"斜線開頭是指令", c:"/help", n:"其餘文字都是在跟 AI 說話"}
+  ]},
+
+  {t:"💬 把話說清楚", lv:1, hue:212, ch:[
+    {t:"中文、英文都可以"},
+    {t:"講明目標、範圍、想要的結果", n:"「把下載資料夾的 PDF 列成表格，存成 report.html」"},
+    {t:"可以一直追問，AI 記得這場對話"},
+    {t:"結果不滿意，直接說要怎麼改"},
+    {t:"順口問一下，不留進對話", c:"aside: 問題"},
+    {t:"做完一定響鈴通知", c:"AI: 任務", n:"一般對話只有跑得比較久才會響"}
+  ]},
+
+  {t:"🛡️ 安全與授權", lv:1, hue:232, ch:[
+    {t:"AI 動手前會暫停，先給你看內容"},
+    {t:"你有四個選擇", ch:[
+      {t:"允許這一次", c:"1"},
+      {t:"這次任務都信任", c:"2"},
+      {t:"拒絕這個做法", c:"3"},
+      {t:"取消整個任務", c:"4"}
+    ]},
+    {t:"純查詢不會打擾你"},
+    {t:"不確定就選 3，再請 AI 解釋"},
+    {t:"取消不等於復原", n:"已經完成的動作不會自動倒回"}
+  ]},
+
+  {t:"🧰 AI 能幫你做的事", lv:1, hue:254, ch:[
+    {t:"檢查電腦狀態", n:"系統、GPU、磁碟、執行中的程式"},
+    {t:"執行指令", n:"PowerShell、Bash (WSL)"},
+    {t:"上網抓資料", n:"網頁、API"},
+    {t:"讀寫檔案、產生報告"},
+    {t:"看你的螢幕或圖片", n:"「看一下螢幕上的錯誤訊息」"},
+    {t:"讀寫剪貼簿"},
+    {t:"跳出視窗提醒你"},
+    {t:"計算與資料處理", n:"AI 會自己寫 Python"},
+    {t:"操作其他終端機窗格", c:"herdr: 需求", n:"需要在 Herdr 環境中執行"}
+  ]},
+
+  {t:"🤖 選擇 AI 模型", lv:1, hue:274, ch:[
+    {t:"查看目前模型與可用清單", c:"/provider"},
+    {t:"用說的切換", n:"「切換到 Gemini 3.8 Flash, Medium」"},
+    {t:"只借用一次，答完自動換回", c:"opus: 問題", n:"還有 haiku:、sonnet:、gemini: 等，依你的設定而定"},
+    {t:"思考深度可調", n:"none / low / medium / high"},
+    {t:"簡單的事用快的，困難的事用強的"}
+  ]},
+
+  {t:"🗂️ 管理對話", lv:2, hue:296, ch:[
+    {t:"開新話題", c:"/ai-new"},
+    {t:"現在在哪個對話", c:"/ai-status"},
+    {t:"列出過去的對話", c:"/ai-sessions"},
+    {t:"回到某個對話", c:"/ai-use 編號"},
+    {t:"搜尋舊對話", c:"/ai-search 關鍵字"},
+    {t:"開一條支線試試看", c:"/ai-fork", n:"原本的對話不受影響"},
+    {t:"用說的清理舊對話", c:"/ai-cleanup: 要刪什麼", n:"刪除前會先問你"},
+    {t:"紀錄保存在你的電腦", n:"位置在 ~/.peforth"}
+  ]},
+
+  {t:"⚡ 把常做的事變成工具", lv:2, hue:318, ch:[
+    {t:"重複的工作，請 AI 做成一個名字", n:"「幫我做一個工具，整理今天的 log 檔」"},
+    {t:"之後輸入名字就執行", c:"/工具名"},
+    {t:"為什麼值得", ch:[
+      {t:"精準：步驟固定，每次都一樣"},
+      {t:"快速：不必重講一遍"},
+      {t:"可組合：小工具拼成大流程"},
+      {t:"可改進：隨時請 AI 修改"}
+    ]},
+    {t:"找工具", c:"/words 關鍵字"},
+    {t:"看用法", c:"/help 關鍵字"},
+    {t:"看內容", c:"/see 工具名"},
+    {t:"想永久保留", n:"請 AI 存成檔案，下次啟動時載入"}
+  ]},
+
+  {t:"📚 Skills：AI 的說明書", lv:2, hue:340, ch:[
+    {t:"Skill 教 AI 怎麼做，工具負責真的去做"},
+    {t:"AI 需要時會自己翻閱，你不用記"},
+    {t:"目前內建", ch:[
+      {t:"peforth 本身的用法"},
+      {t:"Herdr 多窗格控制"},
+      {t:"診斷紀錄檢查"}
+    ]},
+    {t:"兩者搭配最可靠"}
+  ]},
+
+  {t:"🩺 遇到狀況", lv:2, hue:4, ch:[
+    {t:"AI 出錯時，通常會自己修正重試"},
+    {t:"畫面顯示 Task paused", c:"/resume"},
+    {t:"想停下進行中的任務", c:"/ai-cancel", n:"或在授權提示選 4"},
+    {t:"想知道剛剛發生什麼事", n:"「檢查診斷紀錄，上一輪為什麼失敗？」"},
+    {t:"peforth 的任何問題，直接問 AI", n:"它看得到自己的原始碼"}
+  ]},
+
+  {t:"🎓 想更深入再看", lv:3, hue:30, ch:[
+    {t:"不進聊天，直接下一道指令", c:"f -e ai: 講個笑話"},
+    {t:"啟動時載入自己的工具檔", c:"f -l 檔案"},
+    {t:"獨立的一次性 AI 任務", c:"subagent: 任務", n:"不讀取也不影響目前對話"},
+    {t:"只調整下一次提問", c:"with-model", n:"同類還有 with-reasoning、with-tools、with-instruction"},
+    {t:"把對話升級成雲端 session", c:"/ai-promote", n:"同步雲端對話用 /ai-sync"},
+    {t:"Forth 模式", c:"/forth", n:"輸入 chat 返回；想看懂工具內部時再學"},
+    {t:"內嵌 Python", n:"工具裡可以直接寫 Python，AI 會替你寫"}
+  ]}
+]};
+
+const FONT = '"Segoe UI","Microsoft JhengHei","PingFang TC","Noto Sans TC",system-ui,sans-serif';
+const MONO = '"Cascadia Code",Consolas,"SF Mono",Menlo,monospace';
+const GAP = 8, BRANCH_GAP = 12, COL = 70;
+
+const svg = document.getElementById("map");
+const view = document.getElementById("view");
+const cv = document.createElement("canvas").getContext("2d");
+const BY = {};
+let k = 1, tx = 0, ty = 0, BW = 0, BH = 0;
+
+function tw(s, font){ cv.font = font; return cv.measureText(s).width; }
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function spec(d){
+  if(d === 0) return {fs:22, fw:700, h:76, px:24};
+  if(d === 1) return {fs:15, fw:600, h:38, px:15};
+  return {fs:14, fw:400, h:30, px:11};
+}
+
+(function init(n, d, id, hue){
+  n.id = id; n.d = d;
+  if(d === 1){ n.b = LEVELS[n.lv]; }
+  if(n.hue === undefined) n.hue = hue;
+  BY[id] = n;
+  const s = spec(d);
+  n.tw = tw(n.t, s.fw + " " + s.fs + "px " + FONT);
+  let l1 = n.tw;
+  if(n.c){ n.cw = Math.ceil(tw(n.c, "13px " + MONO)) + 14; l1 += 8 + n.cw; }
+  if(n.b){ n.bw = Math.ceil(tw(n.b, "600 11px " + FONT)) + 16; l1 += 10 + n.bw; }
+  const l2 = n.n ? tw(n.n, (d === 0 ? 14 : 12) + "px " + FONT) : 0;
+  n.w = Math.ceil(Math.max(l1, l2)) + 2 * s.px + 4;
+  n.h = d === 0 ? s.h : s.h + (n.n ? 16 : 0);
+  if(n.ch){ n.open = d === 0; n.ch.forEach(function(c, i){ init(c, d + 1, id + "-" + i, n.hue); }); }
+})(ROOT, 0, "r", 210);
+
+function nodeSVG(n){
+  const s = spec(n.d), tog = !!n.ch && n.d > 0, two = !!n.n;
+  const y1 = two ? (n.d === 0 ? -11 : -8) : 0, y2 = n.d === 0 ? 16 : 11;
+  const rx = n.d === 0 ? 20 : n.d === 1 ? 19 : 8;
+  let x = s.px, o = "";
+  o += `<rect class="box" x="0" y="${-n.h/2}" width="${n.w}" height="${n.h}" rx="${rx}"/>`;
+  o += `<text class="t" x="${x}" y="${y1}" font-size="${s.fs}" font-weight="${s.fw}">${esc(n.t)}</text>`;
+  x += n.tw;
+  if(n.c){
+    x += 8;
+    o += `<rect class="chip" x="${x}" y="${y1-10}" width="${n.cw}" height="20" rx="5"/>`;
+    o += `<text class="code" x="${x+7}" y="${y1}">${esc(n.c)}</text>`;
+    x += n.cw;
+  }
+  if(n.b){
+    x += 10;
+    o += `<rect class="badge" x="${x}" y="${y1-9}" width="${n.bw}" height="18" rx="9"/>`;
+    o += `<text class="bt" x="${x+8}" y="${y1}">${esc(n.b)}</text>`;
+  }
+  if(two) o += `<text class="note" x="${s.px}" y="${y2}" font-size="${n.d === 0 ? 14 : 12}">${esc(n.n)}</text>`;
+  if(tog){
+    const cx = n.w + 12;
+    o += `<circle class="tg" cx="${cx}" cy="0" r="9"/>`;
+    o += `<text class="tgt" x="${cx}" y="0" text-anchor="middle">${n.open ? "−" : n.ch.length}</text>`;
+  }
+  const attrs = tog ? ` tabindex="0" role="button" aria-expanded="${n.open ? "true" : "false"}"` : "";
+  return `<g class="node d${Math.min(n.d,2)}${tog ? " tog" : ""}" data-id="${n.id}" style="--h:${n.hue}" transform="translate(${n.x},${n.y})"${attrs}>${o}</g>`;
+}
+
+function render(){
+  const vis = [], maxW = [];
+  (function walk(n){
+    vis.push(n);
+    maxW[n.d] = Math.max(maxW[n.d] || 0, n.w);
+    if(n.ch && n.open) n.ch.forEach(walk);
+  })(ROOT);
+  const colX = [0];
+  for(let d = 1; d < maxW.length; d++) colX[d] = colX[d-1] + maxW[d-1] + COL;
+
+  let cur = 0;
+  function shift(n, dy){
+    n.y += dy; n.y0 += dy;
+    if(n.ch && n.open) n.ch.forEach(function(c){ shift(c, dy); c.y1 += dy; });
+  }
+  (function lay(n){
+    n.x = colX[n.d]; n.y0 = cur;
+    if(!(n.ch && n.open)){
+      n.y = cur + n.h/2; cur += n.h + GAP;
+    } else {
+      const start = cur;
+      n.ch.forEach(function(c){ lay(c); if(n.d === 0) cur += BRANCH_GAP; });
+      n.y = (n.ch[0].y + n.ch[n.ch.length-1].y) / 2;
+      const top = n.y - n.h/2;
+      if(top < start){ const dy = start - top; shift(n, dy); cur += dy; }
+      cur = Math.max(cur, n.y + n.h/2 + GAP);
+    }
+    n.y1 = cur;
+  })(ROOT);
+
+  BW = 0; BH = cur;
+  let links = "", nodes = "";
+  for(const n of vis){
+    BW = Math.max(BW, n.x + n.w + (n.ch && n.d > 0 ? 22 : 0));
+    if(n.ch && n.open){
+      const x1 = n.x + n.w + (n.d > 0 ? 21 : 0);
+      for(const c of n.ch){
+        const mx = (x1 + c.x) / 2;
+        links += `<path class="link" style="--h:${c.hue}" d="M${x1},${n.y}C${mx},${n.y} ${mx},${c.y} ${c.x},${c.y}"/>`;
+      }
+    }
+    nodes += nodeSVG(n);
+  }
+  view.innerHTML = links + nodes;
+}
+
+function apply(){ view.setAttribute("transform", `translate(${tx},${ty}) scale(${k})`); }
+
+function fit(){
+  const r = svg.getBoundingClientRect(), pad = 24;
+  const aw = r.width - 2*pad, ah = r.height - 2*pad;
+  k = Math.max(0.9, Math.min(1.1, Math.min(aw/BW, ah/BH)));
+  tx = BW*k <= aw ? (r.width - BW*k)/2 : pad;
+  if(BH*k <= ah){
+    ty = (r.height - BH*k)/2;
+  } else {
+    const open = ROOT.ch.filter(function(b){ return b.open; });
+    const mid = open.length ? (open[0].y0 + open[open.length-1].y1)/2 : ROOT.y;
+    ty = Math.min(pad, Math.max(r.height - pad - BH*k, r.height/2 - mid*k));
+  }
+  apply();
+}
+
+function zoomAt(px, py, f){
+  const nk = Math.max(0.3, Math.min(2.5, k*f));
+  f = nk / k;
+  tx = px - (px - tx)*f; ty = py - (py - ty)*f; k = nk;
+  apply();
+}
+
+function openDeep(n, v){ if(n.ch){ n.open = v; n.ch.forEach(function(c){ openDeep(c, v); }); } }
+
+const lvBtns = Array.prototype.slice.call(document.querySelectorAll("button[data-lv]"));
+function setPressed(lv){
+  lvBtns.forEach(function(b){ b.setAttribute("aria-pressed", String(Number(b.dataset.lv) === lv)); });
+}
+function setLevel(lv){
+  ROOT.ch.forEach(function(b){ openDeep(b, b.lv === lv); });
+  setPressed(lv); render(); fit();
+}
+
+function toggle(id, focus){
+  const n = BY[id];
+  if(!n || !n.ch || n === ROOT) return;
+  const sx = n.x*k + tx, sy = n.y*k + ty;
+  n.open = !n.open;
+  render();
+  tx = sx - n.x*k; ty = sy - n.y*k;
+  apply(); setPressed(-1);
+  if(focus){ const g = view.querySelector('[data-id="' + id + '"]'); if(g) g.focus(); }
+}
+
+lvBtns.forEach(function(b){ b.addEventListener("click", function(){ setLevel(Number(b.dataset.lv)); }); });
+document.getElementById("all").addEventListener("click", function(){
+  ROOT.ch.forEach(function(b){ openDeep(b, true); }); setPressed(-1); render(); fit();
+});
+document.getElementById("none").addEventListener("click", function(){
+  ROOT.ch.forEach(function(b){ openDeep(b, false); }); setPressed(-1); render(); fit();
+});
+document.getElementById("fit").addEventListener("click", fit);
+document.getElementById("zi").addEventListener("click", function(){
+  const r = svg.getBoundingClientRect(); zoomAt(r.width/2, r.height/2, 1.2);
+});
+document.getElementById("zo").addEventListener("click", function(){
+  const r = svg.getBoundingClientRect(); zoomAt(r.width/2, r.height/2, 1/1.2);
+});
+
+let drag = null, moved = false;
+svg.addEventListener("pointerdown", function(e){
+  if(e.button !== 0) return;
+  drag = {x:e.clientX, y:e.clientY, tx:tx, ty:ty}; moved = false;
+});
+window.addEventListener("pointermove", function(e){
+  if(!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if(!moved && Math.hypot(dx, dy) < 5) return;
+  moved = true; svg.classList.add("grabbing");
+  tx = drag.tx + dx; ty = drag.ty + dy; apply();
+});
+window.addEventListener("pointerup", function(e){
+  if(!drag) return;
+  drag = null; svg.classList.remove("grabbing");
+  if(!moved && e.target && e.target.closest){
+    const g = e.target.closest("[data-id]");
+    if(g) toggle(g.dataset.id, false);
+  }
+});
+window.addEventListener("pointercancel", function(){ drag = null; svg.classList.remove("grabbing"); });
+svg.addEventListener("wheel", function(e){
+  e.preventDefault();
+  const r = svg.getBoundingClientRect();
+  zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015));
+}, {passive:false});
+svg.addEventListener("keydown", function(e){
+  if(e.key !== "Enter" && e.key !== " ") return;
+  const g = e.target.closest ? e.target.closest("[data-id]") : null;
+  if(g){ e.preventDefault(); toggle(g.dataset.id, true); }
+});
+
+setLevel(0);
+})();
+</script>
+</body>
+</html>

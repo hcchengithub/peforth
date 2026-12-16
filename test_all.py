@@ -3968,6 +3968,135 @@ class TestLocalSessionRecall(unittest.TestCase):
                 sc_stack_ctx = json.loads(vm.pop())
                 self.assertEqual(sc_stack_ctx["session_id"], "local_aaaabbbbcccc1111")
 
+    def test_tool_result_submitted_persisted_truncated_and_recalled_by_with_timeline(self):
+        import ai
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from diagnostic_log import DiagnosticLog
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            db_path = cfg_dir / "db" / "ai-diagnostics.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                prev_diag = vm.host.get("diagnostic_log")
+                if prev_diag is not None:
+                    prev_diag.close()
+                logger = DiagnosticLog(db_path, environment=env)
+                try:
+                    rid = logger.start_runtime(process_id=4242)
+                    vm.host["diagnostic_log"] = logger
+                    vm.host["diagnostic_runtime_id"] = rid
+                    vm.host["diagnostic_max_output_bytes"] = 80
+                    sid = "local_toolres00000001"
+                    vm.host["ai_local_session_id"] = sid
+
+                    p1 = logger.store_content("prompt", "你從 user profile 來了解我")
+                    t1 = logger.start_turn(rid, prompt_content_id=p1, remote_session_id=sid)
+
+                    # 1. Non-Forth tool within max_output_bytes (deduplicated across calls)
+                    small_payload = json.dumps({"sessions": [{"id": "s1", "note": "TCM guide"}]}, ensure_ascii=False)
+                    ai._log_event(
+                        vm, "tool_call_started", turn_id=t1,
+                        call_id="call_sess_1", operation="peforth_search_sessions",
+                        payload={"arguments": '{"query":"user profile"}'},
+                    )
+                    ai._log_tool_result_submitted(vm, t1, "call_sess_1", "peforth_search_sessions", small_payload)
+
+                    # Same payload logged a second time should reuse the same content_id (SHA-256 dedup)
+                    ai._log_event(
+                        vm, "tool_call_started", turn_id=t1,
+                        call_id="call_sess_dup", operation="peforth_search_sessions",
+                        payload={"arguments": '{"query":"user profile again"}'},
+                    )
+                    ai._log_tool_result_submitted(vm, t1, "call_sess_dup", "peforth_search_sessions", small_payload)
+
+                    # 2. Non-Forth tool exceeding max_output_bytes -> truncated with metadata
+                    big_payload = json.dumps({"words": [{"name": "w", "doc": "A" * 200}]}, ensure_ascii=False)
+                    ai._log_event(
+                        vm, "tool_call_started", turn_id=t1,
+                        call_id="call_words_big", operation="peforth_search_words",
+                        payload={"arguments": '{"query":"user"}'},
+                    )
+                    ai._log_tool_result_submitted(vm, t1, "call_words_big", "peforth_search_words", big_payload)
+
+                    # 3. peforth_run_forth whose tool_result_submitted gets truncated mid-JSON:
+                    #    reconstruct_local_session_timeline should fall back to valid-JSON forth_execution_finished
+                    ai._log_event(
+                        vm, "tool_call_started", turn_id=t1,
+                        call_id="call_forth_trunc", operation="peforth_run_forth",
+                        payload={"arguments": json.dumps({"source": "123 .", "purpose": "print"})},
+                    )
+                    ai._log_event(
+                        vm, "forth_execution_finished", turn_id=t1,
+                        call_id="call_forth_trunc", operation="peforth_run_forth",
+                        payload=ai._build_forth_exec_log_payload(vm, "X" * 150, None),
+                    )
+                    ai._log_tool_result_submitted(
+                        vm, t1, "call_forth_trunc", "peforth_run_forth",
+                        json.dumps({"stdout": "X" * 150, "dstack": ["1"], "error": None}),
+                    )
+
+                    logger.finish_turn(t1, output_text="我查到你的過往記錄了。", output_status="complete", status="completed")
+
+                    # Verify SHA-256 deduplication in contents table
+                    rows = logger.connection.execute(
+                        "SELECT call_id, content_id, payload_json FROM timeline WHERE event_type = 'tool_result_submitted' ORDER BY sequence_no"
+                    ).fetchall()
+                    by_call = {r["call_id"]: dict(r) for r in rows}
+                    self.assertIsNotNone(by_call["call_sess_1"]["content_id"])
+                    self.assertEqual(by_call["call_sess_1"]["content_id"], by_call["call_sess_dup"]["content_id"])
+                    big_meta = json.loads(by_call["call_words_big"]["payload_json"])
+                    self.assertTrue(big_meta["truncated"])
+                    self.assertEqual(big_meta["original_bytes"], len(big_payload.encode("utf-8")))
+
+                    # Recall via with-timeline ai-session-context (no in-memory ai_messages needed)
+                    vm.dictate(f"with-timeline ai-session-context {sid} stringify")
+                    recalled = json.loads(vm.pop())
+                    tool_by_id = {
+                        it["tool_call_id"]: it["content"]
+                        for it in recalled["items"]
+                        if it.get("role") == "tool"
+                    }
+                    self.assertEqual(tool_by_id["call_sess_1"], small_payload)
+                    self.assertIn("...[truncated ", tool_by_id["call_words_big"])
+                    # Truncated peforth_run_forth falls back to valid JSON from forth_execution_finished
+                    forth_parsed = json.loads(tool_by_id["call_forth_trunc"])
+                    self.assertIn("stdout", forth_parsed)
+                    self.assertIn("...[truncated ", forth_parsed["stdout"])
+
+                    # Live in-memory Stateless session: with-timeline ai-context backfills full untruncated content
+                    vm.host["ai_messages"] = [
+                        {"role": "system", "content": "sys"},
+                        {"role": "user", "content": "你從 user profile 來了解我"},
+                        {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_words_big",
+                                "type": "function",
+                                "function": {"name": "peforth_search_words", "arguments": '{"query":"user"}'},
+                            }],
+                        },
+                        {"role": "tool", "tool_call_id": "call_words_big", "content": big_payload},
+                        {"role": "assistant", "content": "我查到你的過往記錄了。"},
+                    ]
+                    vm.dictate("with-timeline ai-context stringify")
+                    live_tl = json.loads(vm.pop())
+                    live_by_id = {
+                        it["tool_call_id"]: it["content"]
+                        for it in live_tl["items"]
+                        if it.get("role") == "tool"
+                    }
+                    # Full untruncated payload from in-memory ai_messages wins over truncated DB copy
+                    self.assertEqual(live_by_id["call_words_big"], big_payload)
+                    # Non-in-memory recalled tool results from DB are still preserved
+                    self.assertEqual(live_by_id["call_sess_1"], small_payload)
+                finally:
+                    logger.close()
+
     def test_ai_cleanup_prompt_and_local_deletion(self):
         import ai
         from diagnostic_log import DiagnosticLog
