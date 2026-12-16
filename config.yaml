@@ -17,9 +17,12 @@ integrations:
   line_endpoint: ""
   line_disabled: false
 
+ai:
+  max_tool_result_bytes: 65536  # 64 KiB; single tool result cap sent to LLM (overflow -> tmp_dir; 0 = unlimited)
+
 logging:
-  level: "normal"           # "disabled" | "normal" | "verbose"
-  max_output_bytes: 262144  # 256 KiB; 0 = unlimited
+  level: "normal"               # "disabled" | "normal" | "verbose"
+  max_output_bytes: 65536       # 64 KiB; single event cap stored in ai-diagnostics.sqlite3 (0 = unlimited)
 
 security:
   attention_check_rate: 0.15  # 0.0 - 1.0; occasional humorous decoy approval (0 = disabled)

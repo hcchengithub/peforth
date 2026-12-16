@@ -583,9 +583,7 @@ code (pwsh)
         utf8_prefix += "chcp 65001 > $null; "
     wrapped_command = utf8_prefix + "& ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + encoded_command + "'))))"
 
-    output_limit = 65536
     captured = bytearray()
-    truncated = [False]
 
     try:
         import pty
@@ -600,11 +598,8 @@ code (pwsh)
             except OSError:
                 return b""
 
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            if chunk:
+                captured.extend(chunk)
 
             return chunk
 
@@ -632,11 +627,7 @@ code (pwsh)
             if text:
                 sys.stdout.write(text)
                 sys.stdout.flush()
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            captured.extend(chunk)
         tail = decoder.decode(b"", final=True)
         if tail:
             sys.stdout.write(tail)
@@ -647,7 +638,7 @@ code (pwsh)
     vm.push({
         "exit_code": exit_code,
         "output": captured.decode("utf-8", errors="replace"),
-        "truncated": truncated[0],
+        "truncated": False,
     })
     end-code
     // ( command-line -- result-dict ) Execute a command script in PowerShell.
@@ -680,9 +671,7 @@ code (bash)
         })
         return
 
-    output_limit = 65536
     captured = bytearray()
-    truncated = [False]
 
     try:
         import pty
@@ -697,11 +686,8 @@ code (bash)
             except OSError:
                 return b""
 
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            if chunk:
+                captured.extend(chunk)
 
             return chunk
 
@@ -733,11 +719,7 @@ code (bash)
             if text:
                 sys.stdout.write(text)
                 sys.stdout.flush()
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            captured.extend(chunk)
         tail = decoder.decode(b"", final=True)
         if tail:
             sys.stdout.write(tail)
@@ -748,7 +730,7 @@ code (bash)
     vm.push({
         "exit_code": exit_code,
         "output": captured.decode("utf-8", errors="replace"),
-        "truncated": truncated[0],
+        "truncated": False,
     })
     end-code
     // ( command-line -- result-dict ) Execute a command script in Bash.
@@ -783,9 +765,7 @@ code (sudo)
 
     print("[sudo] Enter your password in this terminal if prompted.", flush=True)
 
-    output_limit = 65536
     captured = bytearray()
-    truncated = [False]
 
     try:
         import pty
@@ -800,11 +780,8 @@ code (sudo)
             except OSError:
                 return b""
 
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            if chunk:
+                captured.extend(chunk)
 
             return chunk
 
@@ -836,11 +813,7 @@ code (sudo)
             if text:
                 sys.stdout.write(text)
                 sys.stdout.flush()
-            room = max(0, output_limit - len(captured))
-            if room:
-                captured.extend(chunk[:room])
-            if len(chunk) > room:
-                truncated[0] = True
+            captured.extend(chunk)
         tail = decoder.decode(b"", final=True)
         if tail:
             sys.stdout.write(tail)
@@ -851,7 +824,7 @@ code (sudo)
     vm.push({
         "exit_code": exit_code,
         "output": captured.decode("utf-8", errors="replace"),
-        "truncated": truncated[0],
+        "truncated": False,
     })
     end-code
     // ( command-line -- result-dict ) Execute a command script with sudo in Bash.

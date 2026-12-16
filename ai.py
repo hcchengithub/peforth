@@ -43,7 +43,8 @@ from session_store import (
 )
 
 
-_OUTPUT_LIMIT = 64 * 1024
+_DEFAULT_MAX_TOOL_RESULT_BYTES = 65536
+_DEFAULT_LOG_MAX_OUTPUT_BYTES = 65536
 
 _ANSI_RESET = "\x1b[0m"
 _ANSI_GREEN_BOLD = "\x1b[1;38;2;135;215;135m"
@@ -251,11 +252,6 @@ def _iter_response_lines(response):
             pass
 
 
-def _clip(value, limit=_OUTPUT_LIMIT):
-    value = value or ""
-    return value[:limit], len(value) > limit
-
-
 def _run_process(argv, input_text=None, timeout=60):
     try:
         if not (sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty()):
@@ -313,16 +309,14 @@ def _run_process(argv, input_text=None, timeout=60):
             stdout_str, stderr_str = out_box[0]
             completed = subprocess.CompletedProcess(argv, proc.returncode, stdout_str, stderr_str)
     except subprocess.TimeoutExpired as exc:
-        stdout_raw = exc.stdout or ""
-        stderr_raw = exc.stderr or ""
-        stdout, out_trunc = _clip(stdout_raw)
-        stderr, err_trunc = _clip(stderr_raw)
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
         return {
             "exit_code": None,
             "stdout": stdout,
             "stderr": stderr,
             "timed_out": True,
-            "truncated": out_trunc or err_trunc,
+            "truncated": False,
             "error": f"Process exceeded the {timeout}-second time limit.",
         }
     except OSError as exc:
@@ -335,14 +329,12 @@ def _run_process(argv, input_text=None, timeout=60):
             "error": str(exc),
         }
 
-    stdout, out_trunc = _clip(completed.stdout)
-    stderr, err_trunc = _clip(completed.stderr)
     return {
         "exit_code": completed.returncode,
-        "stdout": stdout,
-        "stderr": stderr,
+        "stdout": completed.stdout or "",
+        "stderr": completed.stderr or "",
         "timed_out": False,
-        "truncated": out_trunc or err_trunc,
+        "truncated": False,
     }
 
 
@@ -352,15 +344,15 @@ def _http_result(status, headers, response_or_body):
     else:
         raw = response_or_body or b""
     if isinstance(raw, str):
-        body, truncated = _clip(raw)
+        body = raw
     else:
-        body, truncated = _clip(raw.decode("utf-8", errors="replace"))
+        body = raw.decode("utf-8", errors="replace")
     header_dict = dict(headers.items()) if hasattr(headers, "items") else dict(headers or {})
     return {
         "status_code": status,
         "headers": header_dict,
         "body": body,
-        "truncated": truncated,
+        "truncated": False,
     }
 
 
@@ -851,9 +843,12 @@ def _default_app_config() -> dict:
             "line_endpoint": "",
             "line_disabled": False,
         },
+        "ai": {
+            "max_tool_result_bytes": _DEFAULT_MAX_TOOL_RESULT_BYTES,
+        },
         "logging": {
             "level": "normal",
-            "max_output_bytes": 262144,
+            "max_output_bytes": _DEFAULT_LOG_MAX_OUTPUT_BYTES,
         },
         "security": {
             "attention_check_rate": 0.15,
@@ -1014,8 +1009,9 @@ def detect_system_info(vm=None) -> dict:
         "runtime.source_path": str(runtime_cfg.get("source_path") or "") if isinstance(runtime_cfg, dict) else "",
         "shells.pwsh_path": str(shells_cfg.get("pwsh_path") or "") if isinstance(shells_cfg, dict) else "",
         "shells.wsl_distro": str(shells_cfg.get("wsl_distro") or "") if isinstance(shells_cfg, dict) else "",
+        "ai.max_tool_result_bytes": get_max_tool_result_bytes(vm),
         "logging.level": str(logging_cfg.get("level") or "normal") if isinstance(logging_cfg, dict) else "normal",
-        "logging.max_output_bytes": int(logging_cfg.get("max_output_bytes", 262144)) if isinstance(logging_cfg, dict) else 262144,
+        "logging.max_output_bytes": int(logging_cfg.get("max_output_bytes", _DEFAULT_LOG_MAX_OUTPUT_BYTES)) if isinstance(logging_cfg, dict) else _DEFAULT_LOG_MAX_OUTPUT_BYTES,
         "OPENAI_API_KEY_SET": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
         "HERDR_ENV": os.environ.get("HERDR_ENV", ""),
         "HERDR_WORKSPACE_ID": os.environ.get("HERDR_WORKSPACE_ID", ""),
@@ -1742,9 +1738,9 @@ def init_diagnostics(vm, *, database_path=None, force=False):
     if log_mode not in ("disabled", "normal", "verbose"):
         log_mode = "normal"
     try:
-        max_output_bytes = int(logging_cfg.get("max_output_bytes", 262144))
+        max_output_bytes = int(logging_cfg.get("max_output_bytes", _DEFAULT_LOG_MAX_OUTPUT_BYTES))
     except (TypeError, ValueError):
-        max_output_bytes = 262144
+        max_output_bytes = _DEFAULT_LOG_MAX_OUTPUT_BYTES
     vm.host["diagnostic_log_mode"] = log_mode
     vm.host["diagnostic_max_output_bytes"] = max(0, max_output_bytes)
     if log_mode == "disabled":
@@ -1847,7 +1843,7 @@ def _log_tool_result_submitted(vm, turn_id, call_id, operation, result_text):
     if logger is None or runtime_id is None:
         return None
     text = result_text if isinstance(result_text, str) else ("" if result_text is None else str(result_text))
-    max_bytes = int(vm.host.get("diagnostic_max_output_bytes", 262144) or 0)
+    max_bytes = int(vm.host.get("diagnostic_max_output_bytes", _DEFAULT_LOG_MAX_OUTPUT_BYTES) or 0)
     stored_text, was_truncated, orig_bytes = _truncate_text_by_bytes(text, max_bytes)
     content_id = None
     try:
@@ -1871,6 +1867,165 @@ def _log_tool_result_submitted(vm, turn_id, call_id, operation, result_text):
     )
 
 
+def get_max_tool_result_bytes(vm=None) -> int:
+    """Resolve the LLM tool-result byte cap from VM override or config.yaml ai.max_tool_result_bytes."""
+    if vm is not None and hasattr(vm, "host") and vm.host.get("ai_max_tool_result_bytes") is not None:
+        try:
+            return max(0, int(vm.host["ai_max_tool_result_bytes"]))
+        except (TypeError, ValueError):
+            pass
+    ai_cfg = load_app_config(vm).get("ai", {})
+    if isinstance(ai_cfg, dict):
+        try:
+            return max(0, int(ai_cfg.get("max_tool_result_bytes", _DEFAULT_MAX_TOOL_RESULT_BYTES)))
+        except (TypeError, ValueError):
+            pass
+    return _DEFAULT_MAX_TOOL_RESULT_BYTES
+
+
+def _truncate_head_tail_by_bytes(
+    text: str,
+    max_bytes: int,
+    *,
+    notice: str | None = None,
+    head_ratio: float = 0.6,
+) -> tuple[str, bool, int]:
+    """Truncate text to at most max_bytes UTF-8 bytes preserving head (60%) and tail (40%)."""
+    if not text:
+        return "", False, 0
+    raw = text.encode("utf-8", errors="replace")
+    orig_len = len(raw)
+    if max_bytes <= 0 or orig_len <= max_bytes:
+        return text, False, orig_len
+    marker = notice or f"\n\n... [TRUNCATED: original output was {orig_len} bytes; showing head and tail] ...\n\n"
+    marker_bytes = len(marker.encode("utf-8", errors="replace"))
+    body_budget = max_bytes - marker_bytes
+    if body_budget < 32:
+        # Budget is smaller than full notice; keep compact head+tail + short suffix
+        short_marker = f"\n...[truncated {orig_len}B]...\n"
+        short_len = len(short_marker.encode("utf-8"))
+        avail = max(16, max_bytes - short_len)
+        h = max(8, int(avail * head_ratio))
+        t = max(0, avail - h)
+        head_s = raw[:h].decode("utf-8", errors="ignore")
+        tail_s = raw[-t:].decode("utf-8", errors="ignore") if t > 0 else ""
+        return f"{head_s}{short_marker}{tail_s}", True, orig_len
+    head_budget = int(body_budget * head_ratio)
+    tail_budget = body_budget - head_budget
+    head_s = raw[:head_budget].decode("utf-8", errors="ignore")
+    tail_s = raw[-tail_budget:].decode("utf-8", errors="ignore") if tail_budget > 0 else ""
+    return f"{head_s}{marker}{tail_s}", True, orig_len
+
+
+def _save_tool_overflow_file(
+    vm,
+    full_text: str,
+    *,
+    call_id: str | None = None,
+    operation: str | None = None,
+) -> Path | None:
+    """Persist oversized untruncated tool output into runtime.tmp_dir for on-demand AI inspection."""
+    try:
+        tmp_dir = get_tmp_dir(vm)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        safe_op = re.sub(r"[^A-Za-z0-9_-]+", "_", str(operation or "tool")).strip("_") or "tool"
+        safe_cid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(call_id or "")).strip("_") or uuid.uuid4().hex[:12]
+        out_path = tmp_dir / f"tool_output_{safe_op}_{safe_cid}.txt"
+        out_path.write_text(full_text, encoding="utf-8", errors="replace")
+        return out_path
+    except Exception:
+        return None
+
+
+def _prepare_tool_result_for_llm(
+    vm,
+    result,
+    *,
+    call_id: str | None = None,
+    operation: str | None = None,
+) -> str:
+    """Unified LLM exit gate for all tool results (Head+Tail truncation + tmp_dir overflow file)."""
+    full_text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+    max_bytes = get_max_tool_result_bytes(vm)
+    orig_bytes = len(full_text.encode("utf-8", errors="replace"))
+    if max_bytes <= 0 or orig_bytes <= max_bytes:
+        return full_text
+
+    overflow_path = _save_tool_overflow_file(vm, full_text, call_id=call_id, operation=operation)
+    if overflow_path is not None:
+        notice = (
+            f"\n\n... [TRUNCATED: original output was {orig_bytes} bytes; showing head and tail. "
+            f"Full output saved to: {overflow_path}] ...\n\n"
+        )
+    else:
+        notice = f"\n\n... [TRUNCATED: original output was {orig_bytes} bytes; showing head and tail] ...\n\n"
+
+    # Keep valid JSON structure for peforth_run_forth results so LLM and ai-distill can parse cleanly.
+    if isinstance(result, dict) and operation == "peforth_run_forth":
+        trimmed = dict(result)
+        trimmed["truncated"] = True
+        trimmed["original_bytes"] = orig_bytes
+        if overflow_path is not None:
+            trimmed["overflow_file"] = str(overflow_path)
+
+        stdout_str = str(trimmed.get("stdout") or "")
+        dstack_list = list(trimmed.get("dstack") or [])
+        wrapper_base = dict(trimmed)
+        wrapper_base["stdout"] = ""
+        wrapper_base["dstack"] = []
+        wrapper_overhead = len(json.dumps(wrapper_base, ensure_ascii=False).encode("utf-8"))
+        content_budget = max(256, max_bytes - wrapper_overhead - 128)
+
+        stdout_bytes = len(stdout_str.encode("utf-8", errors="replace"))
+        dstack_bytes = len(json.dumps(dstack_list, ensure_ascii=False).encode("utf-8"))
+        total_content = max(1, stdout_bytes + dstack_bytes)
+
+        if stdout_bytes > 0 and dstack_bytes > 0:
+            stdout_budget = max(128, int(content_budget * (stdout_bytes / total_content)))
+            dstack_budget = max(128, content_budget - stdout_budget)
+        elif stdout_bytes > 0:
+            stdout_budget = content_budget
+            dstack_budget = 0
+        else:
+            stdout_budget = 0
+            dstack_budget = content_budget
+
+        if stdout_bytes > stdout_budget > 0:
+            trimmed["stdout"], _, _ = _truncate_head_tail_by_bytes(stdout_str, stdout_budget, notice=notice)
+
+        if dstack_list and dstack_bytes > dstack_budget > 0:
+            # Cap count first if huge list, then head+tail cap each entry proportionally
+            if len(dstack_list) > 20:
+                omitted = len(dstack_list) - 10
+                dstack_list = dstack_list[:5] + [f"... ({omitted} stack items omitted) ..."] + dstack_list[-5:]
+            per_item_budget = max(64, dstack_budget // max(1, len(dstack_list)))
+            trimmed_dstack = []
+            for item in dstack_list:
+                item_s = str(item)
+                if len(item_s.encode("utf-8", errors="replace")) > per_item_budget:
+                    item_s, _, _ = _truncate_head_tail_by_bytes(item_s, per_item_budget)
+                trimmed_dstack.append(item_s)
+            trimmed["dstack"] = trimmed_dstack
+
+        candidate = json.dumps(trimmed, ensure_ascii=False)
+        if len(candidate.encode("utf-8", errors="replace")) <= max_bytes:
+            return candidate
+        # Final tight pass if JSON escaping expanded bytes slightly over max_bytes
+        if trimmed.get("stdout"):
+            trimmed["stdout"], _, _ = _truncate_head_tail_by_bytes(
+                str(trimmed["stdout"]), max(128, content_budget // 2)
+            )
+        if trimmed.get("dstack"):
+            trimmed["dstack"] = [
+                _truncate_head_tail_by_bytes(str(x), max(64, content_budget // (2 * max(1, len(trimmed["dstack"])))))[0]
+                for x in trimmed["dstack"][:4]
+            ]
+        return json.dumps(trimmed, ensure_ascii=False)
+
+    truncated_text, _, _ = _truncate_head_tail_by_bytes(full_text, max_bytes, notice=notice)
+    return truncated_text
+
+
 def _truncate_text_by_bytes(text: str, max_bytes: int) -> tuple[str, bool, int]:
     """Truncate text to at most max_bytes UTF-8 bytes (0 = unlimited). Returns (text, truncated, original_bytes)."""
     if not text:
@@ -1885,7 +2040,7 @@ def _truncate_text_by_bytes(text: str, max_bytes: int) -> tuple[str, bool, int]:
 
 def _build_forth_exec_log_payload(vm, stdout_text: str, error_msg: str | None) -> dict:
     """Build payload for forth_execution_finished, enriching with tool_result metadata in verbose mode."""
-    max_bytes = int(vm.host.get("diagnostic_max_output_bytes", 262144) or 0)
+    max_bytes = int(vm.host.get("diagnostic_max_output_bytes", _DEFAULT_LOG_MAX_OUTPUT_BYTES) or 0)
     truncated_stdout, was_truncated, orig_bytes = _truncate_text_by_bytes(stdout_text, max_bytes)
     payload = {
         "stdout": truncated_stdout,
@@ -2383,6 +2538,18 @@ TOOLS_DEFINITION = [
                     "purpose": {
                         "type": "string",
                         "description": "Clear explanation of why this Forth code is being executed."
+                    },
+                    "keep_stack": {
+                        "type": "boolean",
+                        "description": (
+                            "Whether to keep changes made to the Forth data stack (dstack) after this call finishes. "
+                            "Default is false: the resulting dstack is returned in the tool result for you to read, "
+                            "and the user's dstack is then automatically restored to its pre-call state so query/inspection "
+                            "words (e.g., user-profile, system_info, run_pwsh) never leave leftover items on the user's stack "
+                            "and you do not need an extra turn to drop them. "
+                            "Set to true ONLY when the user explicitly asks to leave results on the stack/TOS or modify/clear "
+                            "the stack (e.g., drop, dropall)."
+                        ),
                     }
                 },
                 "required": ["source", "purpose"],
@@ -4952,7 +5119,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.stdout.write(f"\n[AI Tool] Searching dictionary for: {query!r}...\n")
                             sys.stdout.flush()
                         result_data = tool_search_words(vm, query)
-                        result_json = json.dumps(result_data, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, result_data, call_id=call_id, operation=fn_name)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
                             result_json,
@@ -4968,7 +5135,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         if stream_response:
                             sys.stdout.write(f"\n{msg}\n")
                             sys.stdout.flush()
-                        result_json = json.dumps({"success": ok, "message": msg}, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, {"success": ok, "message": msg}, call_id=call_id, operation=fn_name)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, ok,
                             result_json,
@@ -4985,13 +5152,13 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                                 session_id=target_session_id,
                                 limit=result_limit,
                             )
-                            result_json = json.dumps(exec_result, ensure_ascii=False)
+                            result_json = _prepare_tool_result_for_llm(vm, exec_result, call_id=call_id, operation=fn_name)
                             _submit_agents_tool_result(
                                 session_id, act_turn_id, call_id, True,
                                 result_json,
                             )
                         except Exception as e:
-                            result_json = f"{type(e).__name__}: {e}"
+                            result_json = _prepare_tool_result_for_llm(vm, f"{type(e).__name__}: {e}", call_id=call_id, operation=fn_name)
                             _submit_agents_tool_result(
                                 session_id, act_turn_id, call_id, False,
                                 result_json,
@@ -5006,7 +5173,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.stdout.write(f"\n[AI Tool] Reading skill: {target_disp}...\n")
                             sys.stdout.flush()
                         result_data = tool_read_skill(vm, skill_name, file_path)
-                        result_json = json.dumps(result_data, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, result_data, call_id=call_id, operation=fn_name)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
                             result_json,
@@ -5016,6 +5183,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                     elif fn_name == "peforth_run_forth":
                         source = normalize_forth_source(args.get("source", ""))
                         purpose = args.get("purpose", "")
+                        raw_keep_stack = args.get("keep_stack", False)
+                        keep_stack = (
+                            raw_keep_stack.strip().lower() == "true"
+                            if isinstance(raw_keep_stack, str)
+                            else bool(raw_keep_stack)
+                        )
                         if stream_response:
                             vm.host["ai_pending_forth_proposal"] = {
                                 "purpose": purpose,
@@ -5038,10 +5211,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         )
                         error_msg = None
                         cancelled_exc = None
+                        dstack_before = list(vm.dstack)
+                        post_dstack = []
                         t_exec_start = time.monotonic()
                         _log_event(vm, "forth_execution_started", turn_id=turn_id,
                                    call_id=call_id, operation=fn_name,
-                                   payload={"purpose": purpose, "source": source})
+                                   payload={"purpose": purpose, "source": source, "keep_stack": keep_stack})
                         try:
                             sys.stdout = tee
                             yield from vm.evaluate(source)
@@ -5068,11 +5243,14 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                                 vm.host.pop("ai_current_call_id", None)
                             else:
                                 vm.host["ai_current_call_id"] = prev_call_id
+                            post_dstack = [repr(x) for x in vm.dstack]
                             exec_elapsed_ms = int((time.monotonic() - t_exec_start) * 1000)
                             _log_event(vm, "forth_execution_finished", turn_id=turn_id,
                                        call_id=call_id, operation=fn_name,
                                        elapsed_ms=exec_elapsed_ms,
                                        payload=_build_forth_exec_log_payload(vm, tee.getvalue(), error_msg))
+                            if not keep_stack:
+                                vm.dstack[:] = dstack_before
 
                         if cancelled_exc is not None:
                             _finish_turn(
@@ -5088,17 +5266,18 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
 
                         exec_result = {
                             "stdout": tee.getvalue(),
-                            "dstack": [repr(x) for x in vm.dstack],
+                            "dstack": post_dstack,
+                            "dstack_kept": keep_stack,
                             "error": error_msg,
                         }
-                        result_json = json.dumps(exec_result, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, exec_result, call_id=call_id, operation=fn_name)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, True,
                             result_json,
                         )
                         _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
                     else:
-                        unknown_msg = f"Unknown tool: {fn_name}"
+                        unknown_msg = _prepare_tool_result_for_llm(vm, f"Unknown tool: {fn_name}", call_id=call_id, operation=fn_name)
                         _submit_agents_tool_result(
                             session_id, act_turn_id, call_id, False,
                             unknown_msg,
@@ -5927,7 +6106,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.flush()
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                         result_data = tool_search_words(vm, query)
-                        result_json = json.dumps(result_data, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, result_data, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -5953,7 +6132,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.write(f"\n{msg}\n")
                             sys.stdout.flush()
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        result_json = json.dumps({"success": ok, "message": msg}, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, {"success": ok, "message": msg}, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -5985,7 +6164,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             except Exception as e:
                                 exec_result = {"error": f"{type(e).__name__}: {e}"}
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        result_json = json.dumps(exec_result, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, exec_result, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -6003,7 +6182,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.stdout.flush()
                         result_data = tool_read_skill(vm, skill_name, file_path)
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        result_json = json.dumps(result_data, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, result_data, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -6015,6 +6194,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                     elif fn_name == "peforth_run_forth":
                         source = normalize_forth_source(args.get("source", ""))
                         purpose = args.get("purpose", "")
+                        raw_keep_stack = args.get("keep_stack", False)
+                        keep_stack = (
+                            raw_keep_stack.strip().lower() == "true"
+                            if isinstance(raw_keep_stack, str)
+                            else bool(raw_keep_stack)
+                        )
 
                         if stream_response:
                             vm.host["ai_pending_forth_proposal"] = {
@@ -6040,10 +6225,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         )
                         error_msg = None
                         cancelled_exc = None
+                        dstack_before = list(vm.dstack)
+                        post_dstack = []
                         t_exec_start = time.monotonic()
                         _log_event(vm, "forth_execution_started", turn_id=turn_id,
                                    call_id=call_id, operation=fn_name,
-                                   payload={"purpose": purpose, "source": source})
+                                   payload={"purpose": purpose, "source": source, "keep_stack": keep_stack})
                         try:
                             sys.stdout = tee
                             yield from vm.evaluate(source)
@@ -6070,11 +6257,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                                 vm.host.pop("ai_current_call_id", None)
                             else:
                                 vm.host["ai_current_call_id"] = prev_call_id
+                            post_dstack = [repr(x) for x in vm.dstack]
                             exec_elapsed_ms = int((time.monotonic() - t_exec_start) * 1000)
                             _log_event(vm, "forth_execution_finished", turn_id=turn_id,
                                        call_id=call_id, operation=fn_name,
                                        elapsed_ms=exec_elapsed_ms,
                                        payload=_build_forth_exec_log_payload(vm, tee.getvalue(), error_msg))
+                            if not keep_stack:
+                                vm.dstack[:] = dstack_before
 
                         if cancelled_exc is not None:
                             _finish_turn(
@@ -6090,11 +6280,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
 
                         exec_result = {
                             "stdout": tee.getvalue(),
-                            "dstack": [repr(x) for x in vm.dstack],
+                            "dstack": post_dstack,
+                            "dstack_kept": keep_stack,
                             "error": error_msg
                         }
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        result_json = json.dumps(exec_result, ensure_ascii=False)
+                        result_json = _prepare_tool_result_for_llm(vm, exec_result, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -6104,7 +6295,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         _log_tool_result_submitted(vm, turn_id, call_id, fn_name, result_json)
                     else:
                         tool_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        result_json = json.dumps({"error": f"Unknown tool: {fn_name}"})
+                        result_json = _prepare_tool_result_for_llm(vm, {"error": f"Unknown tool: {fn_name}"}, call_id=call_id, operation=fn_name)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,

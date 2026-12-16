@@ -4097,6 +4097,269 @@ class TestLocalSessionRecall(unittest.TestCase):
                 finally:
                     logger.close()
 
+    def test_peforth_run_forth_keep_stack_default_restore_and_opt_in(self):
+        import ai
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        # 1. Tool schema checks (both Stateless & Stateful) + SYSTEM_PROMPT remains clean
+        run_forth_tool = next(
+            t["function"] for t in ai.TOOLS_DEFINITION
+            if t.get("function", {}).get("name") == "peforth_run_forth"
+        )
+        props = run_forth_tool["parameters"]["properties"]
+        self.assertIn("keep_stack", props)
+        self.assertEqual(props["keep_stack"]["type"], "boolean")
+        self.assertNotIn("keep_stack", run_forth_tool["parameters"]["required"])
+
+        agents_run_forth = next(
+            t for t in ai.AGENTS_TOOLS_DEFINITION
+            if t.get("name") == "peforth_run_forth"
+        )
+        self.assertIn("keep_stack", agents_run_forth["parameters"]["properties"])
+        self.assertNotIn("keep_stack", agents_run_forth["parameters"]["required"])
+
+        class _FakeStream:
+            def __init__(self, lines):
+                self._lines = [l.encode("utf-8") for l in lines]
+                self.status = 200
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _make_tool_call_stream(call_id, arguments_dict):
+            delta = {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": call_id,
+                            "function": {
+                                "name": "peforth_run_forth",
+                                "arguments": json.dumps(arguments_dict, ensure_ascii=False),
+                            },
+                        }]
+                    }
+                }]
+            }
+            return _FakeStream([f"data: {json.dumps(delta)}\n", "data: [DONE]\n"])
+
+        def _make_text_stream(text):
+            return _FakeStream([
+                f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n",
+                "data: [DONE]\n",
+            ])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "test-key"}):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                try:
+                    # Define a safe profile word returning text on dstack
+                    vm.dictate(': test-profile s" HC profile" ; last :: safe=True')
+                    # Pre-populate user's dstack
+                    vm.push(100)
+                    self.assertEqual(vm.dstack, [100])
+
+                    # 2. Stateless default keep_stack=False:
+                    #    - pushing value via test-profile is returned to AI, then restored
+                    #    - accidental pop (.) and runtime error also restore user's [100]
+                    step = {"n": 0}
+                    observed_tool_msgs = []
+
+                    def fake_chat_default(base_url, api_key, model, messages, active_tools, reasoning_effort=None):
+                        step["n"] += 1
+                        if step["n"] == 1:
+                            return _make_tool_call_stream("c_read", {"source": "test-profile", "purpose": "read profile"})
+                        elif step["n"] == 2:
+                            observed_tool_msgs.append(json.loads(messages[-1]["content"]))
+                            return _make_tool_call_stream("c_pop", {"source": ". 999", "purpose": "inspect and scratch"})
+                        elif step["n"] == 3:
+                            observed_tool_msgs.append(json.loads(messages[-1]["content"]))
+                            return _make_tool_call_stream("c_err", {"source": "777 unknown_word_xyz", "purpose": "trigger error"})
+                        else:
+                            observed_tool_msgs.append(json.loads(messages[-1]["content"]))
+                            return _make_text_stream("Done inspecting.")
+
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat_default), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate('s" read my profile" true (ai)')
+
+                    self.assertEqual(len(observed_tool_msgs), 3)
+                    # Call 1 saw [100, 'HC profile'] and dstack_kept=False
+                    self.assertEqual(observed_tool_msgs[0]["dstack"], ["100", "'HC profile'"])
+                    self.assertFalse(observed_tool_msgs[0]["dstack_kept"])
+                    # Call 2 ran `. 999` starting from restored [100], saw ['999'], then restored [100]
+                    self.assertEqual(observed_tool_msgs[1]["dstack"], ["999"])
+                    self.assertFalse(observed_tool_msgs[1]["dstack_kept"])
+                    # Call 3 pushed 777 then errored, yet restored [100]
+                    self.assertIsNotNone(observed_tool_msgs[2]["error"])
+                    self.assertFalse(observed_tool_msgs[2]["dstack_kept"])
+                    # User's pre-existing dstack is completely intact
+                    self.assertEqual(vm.dstack, [100])
+
+                    # 3. Stateless keep_stack=True:
+                    #    - pushes value onto user's dstack and keeps it
+                    step_keep = {"n": 0}
+                    keep_tool_msgs = []
+
+                    def fake_chat_keep(base_url, api_key, model, messages, active_tools, reasoning_effort=None):
+                        step_keep["n"] += 1
+                        if step_keep["n"] == 1:
+                            return _make_tool_call_stream(
+                                "c_keep_push",
+                                {"source": "250", "purpose": "leave 250 on TOS", "keep_stack": True},
+                            )
+                        else:
+                            keep_tool_msgs.append(json.loads(messages[-1]["content"]))
+                            return _make_text_stream("Left 250 on TOS.")
+
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat_keep), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate('s" push 250 onto stack" true (ai)')
+
+                    self.assertEqual(keep_tool_msgs[0]["dstack"], ["100", "250"])
+                    self.assertTrue(keep_tool_msgs[0]["dstack_kept"])
+                    self.assertEqual(vm.dstack, [100, 250])
+
+                    # 4. Stateful mode: default keep_stack=False restores, keep_stack=True mutates (dropall)
+                    submitted = []
+
+                    class _DummyResp:
+                        def read(self):
+                            return b""
+
+                        def __enter__(self):
+                            return self
+
+                        def __exit__(self, *args):
+                            return False
+
+                    def fake_submit(session_id, act_turn_id, call_id, ok, output_str):
+                        submitted.append((call_id, ok, json.loads(output_str)))
+
+                    def fake_events_restore(*args, **kwargs):
+                        yield {"type": "agent.session.requires_action", "session_id": "sess_test_1"}
+                        yield {"type": "agent.session.turn.output_text.done", "text": "Read profile."}
+                        yield {"type": "agent.session.turn.completed"}
+
+                    vm.host["ai_active_session_id"] = "sess_test_1"
+                    with patch.object(ai, "_api_request", return_value=_DummyResp()), \
+                         patch.object(ai, "_agents_event_stream", side_effect=fake_events_restore), \
+                         patch.object(ai, "_wait_for_current_actions", return_value=("requires_action", [{
+                             "turn_id": "rt_1",
+                             "call_id": "sc_1",
+                             "name": "peforth_run_forth",
+                             "arguments": json.dumps({"source": "test-profile", "purpose": "stateful read"}),
+                         }])), \
+                         patch.object(ai, "_submit_agents_tool_result", side_effect=fake_submit), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate('s" stateful read" true (ai)')
+
+                    self.assertEqual(len(submitted), 1)
+                    self.assertEqual(submitted[0][2]["dstack"], ["100", "250", "'HC profile'"])
+                    self.assertFalse(submitted[0][2]["dstack_kept"])
+                    self.assertEqual(vm.dstack, [100, 250])
+
+                    with patch.object(ai, "_api_request", return_value=_DummyResp()), \
+                         patch.object(ai, "_agents_event_stream", side_effect=fake_events_restore), \
+                         patch.object(ai, "_wait_for_current_actions", return_value=("requires_action", [{
+                             "turn_id": "rt_2",
+                             "call_id": "sc_2",
+                             "name": "peforth_run_forth",
+                             "arguments": json.dumps({"source": "dropall", "purpose": "clear stack", "keep_stack": True}),
+                         }])), \
+                         patch.object(ai, "_submit_agents_tool_result", side_effect=fake_submit), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate('s" clear stack" true (ai)')
+
+                    self.assertEqual(len(submitted), 2)
+                    self.assertEqual(submitted[1][2]["dstack"], [])
+                    self.assertTrue(submitted[1][2]["dstack_kept"])
+                    self.assertEqual(vm.dstack, [])
+                finally:
+                    diag = vm.host.get("diagnostic_log")
+                    if diag is not None:
+                        diag.close()
+
+    def test_unified_output_budget_human_uncapped_and_llm_gate_with_tmp_overflow(self):
+        import ai
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                try:
+                    # 1. Both default rulers are aligned at 64 KiB (65536 bytes)
+                    defaults = ai._default_app_config()
+                    self.assertEqual(defaults["ai"]["max_tool_result_bytes"], 65536)
+                    self.assertEqual(defaults["logging"]["max_output_bytes"], 65536)
+                    sys_info = ai.detect_system_info(vm)
+                    self.assertEqual(sys_info["config"]["ai.max_tool_result_bytes"], 65536)
+                    self.assertEqual(sys_info["config"]["logging.max_output_bytes"], 65536)
+
+                    # 2. Human-side output is NOT artificially capped at 64 KB
+                    big_body = ("HEAD_" + ("X" * 80000) + "_TAIL")
+                    http_res = ai._http_result(200, {}, big_body)
+                    self.assertFalse(http_res["truncated"])
+                    self.assertEqual(len(http_res["body"]), len(big_body))
+                    self.assertTrue(http_res["body"].startswith("HEAD_"))
+                    self.assertTrue(http_res["body"].endswith("_TAIL"))
+
+                    # 3. LLM exit gate for peforth_run_forth: keeps valid JSON, preserves head+tail,
+                    #    and writes full untruncated payload into runtime.tmp_dir
+                    vm.host["ai_max_tool_result_bytes"] = 600
+                    forth_res = {
+                        "stdout": "START_LINE\n" + ("M" * 2000) + "\nEND_TRACEBACK",
+                        "dstack": ["'ok'"],
+                        "dstack_kept": False,
+                        "error": None,
+                    }
+                    prepared_forth = ai._prepare_tool_result_for_llm(
+                        vm, forth_res, call_id="call_big_forth", operation="peforth_run_forth"
+                    )
+                    parsed = json.loads(prepared_forth)
+                    self.assertTrue(parsed["truncated"])
+                    self.assertGreater(parsed["original_bytes"], 2000)
+                    self.assertIn("START_LINE", parsed["stdout"])
+                    self.assertIn("END_TRACEBACK", parsed["stdout"])
+                    overflow_path = Path(parsed["overflow_file"])
+                    self.assertTrue(overflow_path.exists())
+                    self.assertEqual(overflow_path.parent, ai.get_tmp_dir(vm))
+                    saved_full = json.loads(overflow_path.read_text(encoding="utf-8"))
+                    self.assertEqual(saved_full["stdout"], forth_res["stdout"])
+
+                    # 4. LLM exit gate for non-Forth tool (peforth_search_sessions):
+                    #    preserves head+tail and saves full content to tmp_dir
+                    sess_res = {"sessions": [{"id": "s1", "text": "FIRST_ITEM_" + ("Z" * 2000) + "_LAST_ITEM"}]}
+                    prepared_sess = ai._prepare_tool_result_for_llm(
+                        vm, sess_res, call_id="call_big_sess", operation="peforth_search_sessions"
+                    )
+                    self.assertLessEqual(len(prepared_sess.encode("utf-8")), 600)
+                    self.assertIn("FIRST_ITEM_", prepared_sess)
+                    self.assertIn("_LAST_ITEM", prepared_sess)
+                    expected_sess_file = ai.get_tmp_dir(vm) / "tool_output_peforth_search_sessions_call_big_sess.txt"
+                    self.assertTrue(expected_sess_file.exists())
+                    self.assertIn(str(expected_sess_file), prepared_sess)
+                    self.assertEqual(json.loads(expected_sess_file.read_text(encoding="utf-8")), sess_res)
+                finally:
+                    diag = vm.host.get("diagnostic_log")
+                    if diag is not None:
+                        diag.close()
+
     def test_ai_cleanup_prompt_and_local_deletion(self):
         import ai
         from diagnostic_log import DiagnosticLog
