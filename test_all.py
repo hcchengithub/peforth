@@ -4299,7 +4299,8 @@ class TestLocalSessionRecall(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_dir = Path(tmpdir) / "cfg"
-            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}):
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}), \
+                 patch.object(ai, "_safe_home_dir", return_value=Path(tmpdir)):
                 vm = VM({"headless": True, "__file__dir__": str(HERE)})
                 vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
                 try:
@@ -5738,6 +5739,59 @@ class TestGeminiThoughtSignatureRoundTrip(unittest.TestCase):
         self.assertEqual(outbound[1]["tool_calls"][0].get("extra_content"), {"google": {"thought_signature": "sig-tc"}})
         self.assertNotIn("extra_content", outbound[0])
         self.assertNotIn("extra_content", outbound[3])
+
+
+class TestOutlookFPPVocabulary(unittest.TestCase):
+    """Architectural and FPP compliance tests for Outlook integration vocabulary."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        cls.vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+    def test_words_exist_and_safe_property(self):
+        expected_words = [
+            ("(outlook-check-env)", True),
+            ("(outlook-folders)", True),
+            ("(outlook)", True),
+            ("(outlook-prompt)", True),
+            ("outlook:", True),
+            ("OUTLOOK:", True),
+        ]
+        for name, expected_safe in expected_words:
+            self.assertIn(name, self.vm.words, f"Expected word {name!r} to be defined in dictionary")
+            word = self.vm.words[name]
+            self.assertEqual(
+                getattr(word, "safe", False),
+                expected_safe,
+                f"Word {name!r} safe property should be {expected_safe}"
+            )
+
+    def test_outlook_prompt_construction_and_validation(self):
+        # Empty string should raise KernelError
+        self.vm.push("")
+        with self.assertRaises(KernelError):
+            self.vm.dictate("(outlook-prompt)")
+
+        # Non-string should raise KernelError
+        self.vm.push(12345)
+        with self.assertRaises(KernelError):
+            self.vm.dictate("(outlook-prompt)")
+
+        # Valid input generates correct prompt framing
+        self.vm.push("check git token expiration")
+        self.vm.dictate("(outlook-prompt)")
+        prompt = self.vm.pop()
+        self.assertIsInstance(prompt, str)
+        self.assertIn("check git token expiration", prompt)
+        self.assertIn("(outlook)", prompt)
+        self.assertIn("safe Forth", prompt)
+
+    def test_outlook_primitive_payload_validation(self):
+        # Non-dict payload must be rejected
+        self.vm.push("invalid-string-payload")
+        with self.assertRaises(KernelError):
+            self.vm.dictate("(outlook)")
 
 
 if __name__ == "__main__":

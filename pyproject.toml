@@ -12,7 +12,8 @@ license = { text = "MIT" }
 authors = [{ name = "H.C. Chen" }]
 dependencies = [
     "prompt_toolkit>=3.0.52,<4",
-    "pyyaml>=6.0"
+    "pyyaml>=6.0",
+    "pywin32>=308; sys_platform == 'win32'"
 ]
 
 [project.scripts]

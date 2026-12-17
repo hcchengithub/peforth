@@ -203,6 +203,7 @@ code repl
     CHAT_COLON_FACADES = frozenset({
         "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
         "herdr:", "HERDR:",
+        "outlook:", "OUTLOOK:",
     })
 
     try:
