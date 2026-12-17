@@ -4463,6 +4463,19 @@ def _summarize_http_error_body(err_body: str, max_chars: int = 240) -> str:
     return summary
 
 
+def _merge_extra_content(base, incoming):
+    """Merge provider-specific extra_content dicts without mutating inputs."""
+    if not isinstance(incoming, dict):
+        return base
+    merged = dict(base) if isinstance(base, dict) else {}
+    for key, val in incoming.items():
+        if isinstance(val, dict):
+            merged[key] = _merge_extra_content(merged.get(key), val)
+        else:
+            merged[key] = val
+    return merged
+
+
 def _http_chat_stream(base_url, api_key, model, messages, tools, reasoning_effort=None, timeout=300):
     """Send streaming Chat Completion request to OpenAI-compatible endpoint."""
     url = f"{base_url.rstrip('/')}/chat/completions"
@@ -4483,6 +4496,8 @@ def _http_chat_stream(base_url, api_key, model, messages, tools, reasoning_effor
             clean_m["tool_call_id"] = m["tool_call_id"]
         if "name" in m:
             clean_m["name"] = m["name"]
+        if "extra_content" in m:
+            clean_m["extra_content"] = m["extra_content"]
         clean_messages.append(clean_m)
 
     payload = {
@@ -5978,7 +5993,8 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 return
 
             assistant_content = ""
-            tool_calls_map = {}  # index -> {id, name, arguments}
+            assistant_extra_content = None
+            tool_calls_map = {}  # index -> {id, name, arguments, extra_content}
 
             _log_event(vm, "sse_stream_opened", turn_id=turn_id)
             first_chunk_logged = False
@@ -6011,6 +6027,9 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         if not choices:
                             continue
                         delta = choices[0].get("delta", {})
+                        delta_extra = delta.get("extra_content")
+                        if isinstance(delta_extra, dict):
+                            assistant_extra_content = _merge_extra_content(assistant_extra_content, delta_extra)
 
                         # Text streaming
                         content_chunk = delta.get("content")
@@ -6021,20 +6040,45 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         # Tool calls streaming
                         if "tool_calls" in delta:
                             for tc in delta["tool_calls"]:
-                                idx = tc.get("index", 0)
+                                matched_by_id = False
+                                if "index" in tc and tc["index"] is not None:
+                                    idx = tc["index"]
+                                else:
+                                    tc_id = tc.get("id")
+                                    matched_idx = None
+                                    if tc_id:
+                                        for existing_idx, existing_entry in tool_calls_map.items():
+                                            if existing_entry["id"] == tc_id:
+                                                matched_idx = existing_idx
+                                                break
+                                    if matched_idx is not None:
+                                        idx = matched_idx
+                                        matched_by_id = True
+                                    elif not tool_calls_map:
+                                        idx = 0
+                                    elif tc_id and tool_calls_map[max(tool_calls_map.keys())]["id"]:
+                                        idx = max(tool_calls_map.keys()) + 1
+                                    else:
+                                        idx = max(tool_calls_map.keys())
                                 if idx not in tool_calls_map:
                                     tool_calls_map[idx] = {
                                         "id": "",
                                         "name": "",
-                                        "arguments": ""
+                                        "arguments": "",
+                                        "extra_content": None,
                                     }
-                                if tc.get("id"):
+                                if tc.get("id") and not matched_by_id:
                                     tool_calls_map[idx]["id"] += tc["id"]
                                 fn = tc.get("function", {})
                                 if fn.get("name"):
                                     tool_calls_map[idx]["name"] += fn["name"]
                                 if fn.get("arguments"):
                                     tool_calls_map[idx]["arguments"] += fn["arguments"]
+                                tc_extra = tc.get("extra_content")
+                                if isinstance(tc_extra, dict):
+                                    tool_calls_map[idx]["extra_content"] = _merge_extra_content(
+                                        tool_calls_map[idx]["extra_content"], tc_extra
+                                    )
                 streamer.last_usage = stream_usage
                 _log_event(
                     vm,
@@ -6067,6 +6111,8 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 assistant_msg["content"] = assistant_content
             else:
                 assistant_msg["content"] = None
+            if assistant_extra_content is not None:
+                assistant_msg["extra_content"] = assistant_extra_content
             assistant_content = ""
 
             if tool_calls_map:
@@ -6074,14 +6120,17 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 formatted_tool_calls = []
                 for idx in sorted(tool_calls_map.keys()):
                     entry = tool_calls_map[idx]
-                    formatted_tool_calls.append({
+                    tc_obj = {
                         "id": entry["id"] or f"call_{idx}",
                         "type": "function",
                         "function": {
                             "name": entry["name"],
                             "arguments": entry["arguments"],
                         }
-                    })
+                    }
+                    if entry.get("extra_content") is not None:
+                        tc_obj["extra_content"] = entry["extra_content"]
+                    formatted_tool_calls.append(tc_obj)
                 assistant_msg["tool_calls"] = formatted_tool_calls
                 messages.append(assistant_msg)
 

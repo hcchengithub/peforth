@@ -5500,6 +5500,246 @@ class TestDiagnosticMergeRegressions(unittest.TestCase):
 
 
 
+class TestGeminiThoughtSignatureRoundTrip(unittest.TestCase):
+    class _FakeStream:
+        def __init__(self, lines):
+            self._lines = [l.encode("utf-8") for l in lines]
+            self.status = 200
+
+        def __iter__(self):
+            return iter(self._lines)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def test_stateless_tool_call_preserves_extra_content_round_trip(self):
+        import ai
+        import copy
+        from unittest.mock import patch
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+        captured_messages = []
+
+        def fake_chat_stream(base_url, api_key, model, messages, active_tools, *args, **kwargs):
+            captured_messages.append(copy.deepcopy(messages))
+            call_idx = len(captured_messages)
+            if call_idx == 1:
+                delta_1 = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "extra_content": {"google": {"thought_signature": "sig-msg-456"}},
+                            "tool_calls": [{
+                                "id": "call_sig_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "peforth_search_words",
+                                    "arguments": json.dumps({"query": "dup"}),
+                                },
+                                "extra_content": {"google": {"thought_signature": "sig-tool-123"}},
+                            }],
+                        }
+                    }]
+                }
+                return self._FakeStream([
+                    f"data: {json.dumps(delta_1)}\n",
+                    "data: [DONE]\n",
+                ])
+            if call_idx == 2:
+                return self._FakeStream([
+                    f"data: {json.dumps({'choices': [{'delta': {'content': 'Done'}}]})}\n",
+                    "data: [DONE]\n",
+                ])
+            if call_idx == 3:
+                delta_plain = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_plain_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "peforth_search_words",
+                                    "arguments": json.dumps({"query": "swap"}),
+                                },
+                            }],
+                        }
+                    }]
+                }
+                return self._FakeStream([
+                    f"data: {json.dumps(delta_plain)}\n",
+                    "data: [DONE]\n",
+                ])
+            return self._FakeStream([
+                f"data: {json.dumps({'choices': [{'delta': {'content': 'Plain done'}}]})}\n",
+                "data: [DONE]\n",
+            ])
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-openai", "GEMINI_API_KEY": "test-gemini"}), \
+             patch.object(ai, "init_diagnostics"), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_chat_stream):
+            list(ai.ai_turn(vm, "first turn", stream_response=False))
+            list(ai.ai_turn(vm, "second turn", stream_response=False))
+
+        self.assertEqual(len(captured_messages), 4)
+        assistant_with_sig = [m for m in captured_messages[1] if m.get("role") == "assistant"][-1]
+        self.assertEqual(assistant_with_sig.get("extra_content"), {"google": {"thought_signature": "sig-msg-456"}})
+        self.assertEqual(
+            assistant_with_sig["tool_calls"][0].get("extra_content"),
+            {"google": {"thought_signature": "sig-tool-123"}},
+        )
+
+        assistant_without_sig = [m for m in captured_messages[3] if m.get("role") == "assistant"][-1]
+        self.assertNotIn("extra_content", assistant_without_sig)
+        self.assertNotIn("extra_content", assistant_without_sig["tool_calls"][0])
+
+    def test_streaming_parallel_tool_calls_without_index_stay_separate(self):
+        import ai
+        import copy
+        from unittest.mock import patch
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+        captured_messages = []
+
+        def fake_chat_stream(base_url, api_key, model, messages, active_tools, *args, **kwargs):
+            captured_messages.append(copy.deepcopy(messages))
+            if len(captured_messages) == 1:
+                c1 = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_a",
+                                "type": "function",
+                                "function": {
+                                    "name": "peforth_search_words",
+                                    "arguments": '{"query": "dup"}',
+                                },
+                                "extra_content": {"google": {"thought_signature": "sig-a"}},
+                            }],
+                        }
+                    }]
+                }
+                c2 = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_b",
+                                "type": "function",
+                                "function": {
+                                    "name": "peforth_search_words",
+                                    "arguments": '{"query": ',
+                                },
+                            }],
+                        }
+                    }]
+                }
+                c3 = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "id": "call_b",
+                                "function": {
+                                    "arguments": '"swap"}',
+                                },
+                            }],
+                        }
+                    }]
+                }
+                c4 = {
+                    "choices": [{
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [{
+                                "extra_content": {"google": {"thought_signature": "sig-b"}},
+                            }],
+                        }
+                    }]
+                }
+                return self._FakeStream([
+                    f"data: {json.dumps(c1)}\n",
+                    f"data: {json.dumps(c2)}\n",
+                    f"data: {json.dumps(c3)}\n",
+                    f"data: {json.dumps(c4)}\n",
+                    "data: [DONE]\n",
+                ])
+            return self._FakeStream([
+                f"data: {json.dumps({'choices': [{'delta': {'content': 'Both done'}}]})}\n",
+                "data: [DONE]\n",
+            ])
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-openai"}), \
+             patch.object(ai, "init_diagnostics"), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_chat_stream):
+            list(ai.ai_turn(vm, "parallel tools", stream_response=False))
+
+        self.assertEqual(len(captured_messages), 2)
+        asst = [m for m in captured_messages[1] if m.get("role") == "assistant"][-1]
+        tcs = asst["tool_calls"]
+        self.assertEqual(len(tcs), 2)
+        self.assertEqual(tcs[0]["id"], "call_a")
+        self.assertEqual(tcs[0]["function"]["name"], "peforth_search_words")
+        self.assertEqual(json.loads(tcs[0]["function"]["arguments"]), {"query": "dup"})
+        self.assertEqual(tcs[0].get("extra_content"), {"google": {"thought_signature": "sig-a"}})
+        self.assertEqual(tcs[1]["id"], "call_b")
+        self.assertEqual(tcs[1]["function"]["name"], "peforth_search_words")
+        self.assertEqual(json.loads(tcs[1]["function"]["arguments"]), {"query": "swap"})
+        self.assertEqual(tcs[1].get("extra_content"), {"google": {"thought_signature": "sig-b"}})
+
+    def test_http_chat_stream_forwards_extra_content_and_omits_when_absent(self):
+        import ai
+        from unittest.mock import patch
+
+        sent_payloads = []
+
+        def fake_urlopen(req, timeout=300):
+            sent_payloads.append(json.loads(req.data.decode("utf-8")))
+            return self._FakeStream(["data: [DONE]\n"])
+
+        messages = [
+            {"role": "user", "content": "hi"},
+            {
+                "role": "assistant",
+                "content": None,
+                "extra_content": {"google": {"thought_signature": "sig-msg"}},
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "ping", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "sig-tc"}},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            {"role": "assistant", "content": "plain reply"},
+        ]
+
+        with patch.object(ai, "_urlopen_interruptible", side_effect=fake_urlopen):
+            ai._http_chat_stream(
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "fake-key",
+                "gemini-3.8-flash",
+                messages,
+                [],
+            )
+
+        self.assertEqual(len(sent_payloads), 1)
+        outbound = sent_payloads[0]["messages"]
+        self.assertEqual(outbound[1].get("extra_content"), {"google": {"thought_signature": "sig-msg"}})
+        self.assertEqual(outbound[1]["tool_calls"][0].get("extra_content"), {"google": {"thought_signature": "sig-tc"}})
+        self.assertNotIn("extra_content", outbound[0])
+        self.assertNotIn("extra_content", outbound[3])
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print(" Running peforth Architectural & Self-Test Suite")
