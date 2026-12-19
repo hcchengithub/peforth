@@ -530,7 +530,7 @@ class TestSafePropertyAudit(unittest.TestCase):
             "ai-fork",
             "ai-new",
             "ai-search",
-            "ai-cancel",
+            "cancel",
             "(ai-context)",
             "ai-context",
             "(ai-session-context)",
@@ -4192,7 +4192,7 @@ class TestLocalSessionRecall(unittest.TestCase):
 
                     with patch.object(ai, "_http_chat_stream", side_effect=fake_chat_default), \
                          contextlib.redirect_stdout(io.StringIO()):
-                        vm.dictate('s" read my profile" true (ai)')
+                        vm.dictate('with-dstack s" read my profile" true (ai)')
 
                     self.assertEqual(len(observed_tool_msgs), 3)
                     # Call 1 saw [100, 'HC profile'] and dstack_kept=False
@@ -4225,7 +4225,7 @@ class TestLocalSessionRecall(unittest.TestCase):
 
                     with patch.object(ai, "_http_chat_stream", side_effect=fake_chat_keep), \
                          contextlib.redirect_stdout(io.StringIO()):
-                        vm.dictate('s" push 250 onto stack" true (ai)')
+                        vm.dictate('with-dstack s" push 250 onto stack" true (ai)')
 
                     self.assertEqual(keep_tool_msgs[0]["dstack"], ["100", "250"])
                     self.assertTrue(keep_tool_msgs[0]["dstack_kept"])
@@ -4263,7 +4263,7 @@ class TestLocalSessionRecall(unittest.TestCase):
                          }])), \
                          patch.object(ai, "_submit_agents_tool_result", side_effect=fake_submit), \
                          contextlib.redirect_stdout(io.StringIO()):
-                        vm.dictate('s" stateful read" true (ai)')
+                        vm.dictate('with-dstack s" stateful read" true (ai)')
 
                     self.assertEqual(len(submitted), 1)
                     self.assertEqual(submitted[0][2]["dstack"], ["100", "250", "'HC profile'"])
@@ -4280,12 +4280,107 @@ class TestLocalSessionRecall(unittest.TestCase):
                          }])), \
                          patch.object(ai, "_submit_agents_tool_result", side_effect=fake_submit), \
                          contextlib.redirect_stdout(io.StringIO()):
-                        vm.dictate('s" clear stack" true (ai)')
+                        vm.dictate('with-dstack s" clear stack" true (ai)')
 
                     self.assertEqual(len(submitted), 2)
                     self.assertEqual(submitted[1][2]["dstack"], [])
                     self.assertTrue(submitted[1][2]["dstack_kept"])
                     self.assertEqual(vm.dstack, [])
+                finally:
+                    diag = vm.host.get("diagnostic_log")
+                    if diag is not None:
+                        diag.close()
+
+    def test_data_stack_guard_suspends_nonempty_stack_and_with_dstack_bypasses(self):
+        import ai
+        import contextlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        class _FakeStream:
+            def __init__(self, lines):
+                self._lines = [l.encode("utf-8") for l in lines]
+                self.status = 200
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _text_stream(text):
+            return _FakeStream([
+                f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n",
+                "data: [DONE]\n",
+            ])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_dir = Path(tmpdir) / "cfg"
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir), "OPENAI_API_KEY": "test-key"}):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                try:
+                    calls = {"n": 0}
+
+                    def fake_chat(base_url, api_key, model, messages, active_tools, reasoning_effort=None):
+                        calls["n"] += 1
+                        return _text_stream("ok")
+
+                    # 1. Non-empty stack, no with-dstack: the AI turn is suspended, no HTTP call yet.
+                    vm.push(100)
+                    buf = io.StringIO()
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat), \
+                         patch.object(sys, "__stdout__", buf), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        task = vm.dictate('s" hello" true (ai)')
+                    self.assertEqual(task.status, "paused")
+                    self.assertEqual(calls["n"], 0)
+                    self.assertIn("Data Stack Guard", buf.getvalue())
+                    self.assertIn("/dropall resume", buf.getvalue())
+                    self.assertIn("/cancel", buf.getvalue())
+                    self.assertIn("/with-dstack ai:", buf.getvalue())
+                    self.assertEqual(vm.dstack, [100])
+                    self.assertIs(vm.host.get("pending_ai_task"), task)
+
+                    # 2. cancel: the turn is aborted, the stack is left untouched, still no HTTP call.
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        vm.dictate("cancel")
+                    self.assertEqual(calls["n"], 0)
+                    self.assertEqual(vm.dstack, [100])
+                    self.assertIsNone(vm.host.get("pending_ai_task"))
+
+                    # 3. Suspend again, user clears the stack, then resume: the turn proceeds.
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat), \
+                         patch.object(sys, "__stdout__", io.StringIO()), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        task = vm.dictate('s" hello" true (ai)')
+                        self.assertEqual(task.status, "paused")
+                        vm.host.setdefault("paused_tasks", []).append(task)  # what the REPL does
+                        vm.dictate("dropall resume")  # what "/dropall resume" becomes in chat mode
+                    self.assertEqual(calls["n"], 1)
+                    self.assertEqual(vm.dstack, [])
+
+                    # 4. with-dstack: no suspend, the turn runs straight through and the pending option is consumed.
+                    vm.push(200)
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        task = vm.dictate('with-dstack s" hello" true (ai)')
+                    self.assertNotEqual(task.status, "paused")
+                    self.assertEqual(calls["n"], 2)
+                    self.assertEqual(vm.dstack, [200])
+                    self.assertNotIn("with_dstack", vm.host.get("ai_pending_turn_options") or {})
+                    vm.dictate("dropall")
+
+                    # 5. Empty stack: no guard at all.
+                    with patch.object(ai, "_http_chat_stream", side_effect=fake_chat), \
+                         contextlib.redirect_stdout(io.StringIO()):
+                        task = vm.dictate('s" hello" true (ai)')
+                    self.assertNotEqual(task.status, "paused")
+                    self.assertEqual(calls["n"], 3)
                 finally:
                     diag = vm.host.get("diagnostic_log")
                     if diag is not None:

@@ -23,23 +23,27 @@ code trust-task
     /// Whitelist the task so all subsequent words execute without security review pauses.
     last :: safe=True
 
-code cancel-task
+code cancel
     tasks = vm.host.get('paused_tasks', [])
     task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
-    if task is None:
-        raise KernelError('No pending AI task to cancel')
-    if task in tasks:
-        tasks.remove(task)
-    vm.host['pending_ai_task'] = None
-    trusted = vm.host.get('trusted_ai_tasks')
-    if trusted and task in trusted:
-        trusted.remove(task)
-    task.cancel()
-    print(f"[Security] Task {id(task):x} cancelled.")
+    if task:
+        if task in tasks:
+            tasks.remove(task)
+        vm.host['pending_ai_task'] = None
+        trusted = vm.host.get('trusted_ai_tasks')
+        if trusted and task in trusted:
+            trusted.remove(task)
+        task.cancel()
+        print(f"[AI] Task {id(task):x} cancelled.")
+    else:
+        print("No active AI task to cancel.")
     end-code immediate
-    // ( -- ) Cancel the pending AI task.
-    /// Abort the task and remove it from active and trusted task tracking.
+    // ( -- ) Cancel the pending or active AI task.
+    /// Abort the task and remove it from active, paused, and trusted task tracking.
     last :: safe=True
+
+
+
 
 \ --- 3. REPL Mode Switching (chat / forth) ---
 
@@ -314,6 +318,14 @@ code with-timeline
     end-code
     // ( -- ) One-shot modifier: causes next ai-context to reconstruct the complete timeline (including function calls and tool results) from diagnostics DB onto TOS without altering in-memory ai_messages.
 last :: safe=True
+
+code with-dstack
+    opts = vm.host.setdefault("ai_pending_turn_options", {})
+    opts["with_dstack"] = True
+    end-code
+    // ( -- ) One-shot modifier: allow a non-empty data stack for the next ai: turn without the suspend check.
+    /// Without it, a non-empty data stack suspends the AI turn; use .s to inspect, then resume or cancel.
+    last :: safe=True
 
 code with-aside
     opts = vm.host.setdefault("ai_pending_turn_options", {})
@@ -1050,21 +1062,6 @@ code ai-search
     // ( "query" | <query> -- ) Search session descriptions and item contents in the local SQLite mirror.
     last :: safe=True
 
-code ai-cancel
-    # Cancel pending AI task if any
-    tasks = vm.host.get('paused_tasks', [])
-    task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
-    if task:
-        if task in tasks:
-            tasks.remove(task)
-        vm.host['pending_ai_task'] = None
-        task.cancel()
-        print("Cancelled pending AI task.")
-    else:
-        print("No active AI task to cancel.")
-    end-code
-    // ( -- ) Cancel active AI task.
-    last :: safe=True
 
 code (ai-context)
     import ai

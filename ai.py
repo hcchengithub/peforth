@@ -51,6 +51,8 @@ _ANSI_GREEN_BOLD = "\x1b[1;38;2;135;215;135m"
 _ANSI_GREEN = "\x1b[38;2;135;215;135m"
 _ANSI_DEEP_GREEN = "\x1b[38;2;0;100;0m"
 _ANSI_DIM = "\x1b[2;37m"
+_ANSI_YELLOW_BOLD = "\x1b[1;38;2;240;180;40m"
+_ANSI_YELLOW = "\x1b[38;2;240;180;40m"
 
 
 class TaskInterruptMonitor:
@@ -5432,6 +5434,7 @@ def ai_subagent_turn(vm, prompt, stream_response, *, options=None):
     merged_opts = dict(pending_opts)
     if isinstance(options, dict):
         merged_opts.update(options)
+    merged_opts.pop("with_dstack", None)
     yield from _stateless_turn_loop(
         vm,
         prompt,
@@ -5456,6 +5459,27 @@ def ai_turn(vm, prompt, stream_response):
         return
 
     pending_opts = vm.host.pop("ai_pending_turn_options", None) or {}
+    allow_dstack = bool(pending_opts.pop("with_dstack", False))
+    guard_task = vm._active[-1] if getattr(vm, "_active", None) else None
+    if vm.dstack and not allow_dstack and guard_task is not None:
+        # Chat mode expects an empty data stack. Suspend so the user can inspect
+        # it (.s), clear it (dropall), then `resume` or `cancel`.
+        sys.__stdout__.write(
+            f"\n{_ANSI_YELLOW_BOLD}[Data Stack Guard] Data stack is not empty ({len(vm.dstack)} item(s)). AI turn suspended.{_ANSI_RESET}\n"
+            f"{_ANSI_YELLOW}"
+            "  /.s                inspect the stack\n"
+            "  /dropall resume    clear the stack and continue  (not sure? type this)\n"
+            "  /resume            keep the stack and continue\n"
+            "  /cancel            abort this AI turn\n"
+            "  To pass the stack on purpose, ask with: /with-dstack ai: <your question>\n"
+            f"{_ANSI_RESET}"
+        )
+        sys.__stdout__.flush()
+        this_task = guard_task
+        vm.host["pending_ai_task"] = this_task
+        yield vm.pause()
+        if vm.host.get("pending_ai_task") is this_task:
+            vm.host["pending_ai_task"] = None
     active_session_id = vm.host.get("ai_active_session_id")
     if active_session_id and pending_opts.get("aside"):
         if not pending_opts.get("aside_messages"):

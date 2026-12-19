@@ -132,6 +132,61 @@ logging:
 
 ---
 
+
+### Q7：呼叫 AI 前若 `vm.dstack` 本來就有既有巨物，為什麼「只展開 TOS」或「Delta Stack 切片」都不適合作為通用解法？
+- **問題場景**：`keep_stack: false` 根治了「AI 執行完留下垃圾、越滾越大」的問題；64 KiB 閘門也限制了單次傳輸上限。但若使用者在呼叫 AI 之前，自己先在 `vm.dstack` 留了大物件（例如 40 KB），目前 `post_dstack = [repr(x) for x in vm.dstack]` 在每一次 tool call 依然會序列化底層既有物件。
+- **曾考慮的直覺解法與盲點**：
+  1. **靜態深度切片（Delta Stack，`vm.dstack[depth_before:]`）**：
+     - 在 Forth 裡，Word 吃掉 3 個、留下 2 個全新結果 `( a b c -- x y )` 是常態。
+     - 此時 `depth_after (3) < depth_before (4)`，靜態數值切片會直接得到空串列 `[]`，明明全新計算出來的 `x` 與 `y` 反而被丟失。
+  2. **只送棧頂（TOS）**：
+     - 若 Word 執行了純消耗運算 `( a b c -- )` 或純 `stdout` 輸出，執行完畢時棧頂露出來的剛好就是底層原有的巨物。
+     - 這會導致巨物依然被序列化送給 LLM，甚至讓 LLM 產生幻覺，誤以為底層巨物是剛剛那段代碼的回傳值。
+     - 同時，傳統回傳雙值或多值的 Forth 詞（如 `/mod ( n1 n2 -- rem quot )`）的第二回傳值會被隱匿。
+- **結論**：企圖在 Tool 執行完後的「出口」去猜測哪些項目是舊垃圾、哪些是新產物，在動態多變的 Forth Stack 語義下充滿矛盾與漏洞。
+
+### Q8：為什麼確立「Chat Mode 下 Data Stack 隨時都應該是空的」才是根本解法？`with-dstack` 與 Suspend/Resume/Cancel 架構如何運作？
+- **根本認知**：
+  - `keep_stack=false` 本身在哲學上就已經武斷地違背了傳統 Forth「接力式 Stack 狀態機」的特性。
+  - 做出這個設計，其實在架構上就等於承認：**在 Chat Mode 中，AI 的 Tool Calling 本質上是「無狀態殘留的 Function Call 沙箱」，而不是交互依賴的連續堆疊**。
+  - 因此，根本解法不是在出口寫複雜的防禦程式，而是**在「進入 AI Turn 的入口」把守好邊界**。
+- **具體機制設計**：
+  1. **`with-dstack` 前綴詞（明確授權）**：
+     - 若使用者是刻意運算好資料留在 stack 上要餵給 AI 分析，使用一貫的單次修飾詞前綴：
+       ```forth
+       with-dstack ai: 幫我分析目前 stack 上的這筆資料
+       ```
+     - 系統讀到 `with-dstack` 時，直接安靜放行，AI 透過 `dstack` 接收該資料。
+  2. **非空檢測與 Suspend 掛起（防呆攔截）**：
+     - 若使用者在 Chat Mode 發話（或執行 `ai:`）時沒有帶 `with-dstack` 前綴，但此時 `len(vm.dstack) > 0`：
+     - 系統**不使用簡陋的 `input()` 逼人就地二選一**，而是**直接進入 Suspend（掛起）狀態**，發出終端通知並交還控制權：
+       ```text
+       [Data Stack Guard] Data stack is not empty (N item(s)). AI turn suspended.
+         /.s                inspect the stack
+         /dropall resume    clear the stack and continue  (not sure? type this)
+         /resume            keep the stack and continue
+         /cancel            abort this AI turn
+         To pass the stack on purpose, ask with: /with-dstack ai: <your question>
+       ```
+     - 此警告只會出現在 Chat Mode，所以提示中的指令都帶 `/` 前綴；標題行以加粗橘色顯示，指令清單為同色不加粗（與敏感資料警告同色）。
+     - 使用者可以自由用 `/.s` 檢查堆疊、確認是不是歷史殘留巨物，或手動清掉。
+  3. **現成任務控制命令承接**：
+     - **`resume`**：使用者處理好堆疊（或確認要帶值執行）後，恢復 AI 任務繼續。
+     - **`cancel`**：使用者發現是誤留或放棄發話，安全取消該 AI 任務。
+- **架構連帶優勢**：
+  - 在入口守住「預設為空」之後，`peforth_run_forth` 現有的 `post_dstack = [repr(x) for x in vm.dstack]` 與 `keep_stack=false` 恢復邏輯完全不需要改動：
+    - 入口為空時，`post_dstack` 裡的所有項目 100% 都是 AI 該次自己算出來的結果。
+    - 完整保留多值回傳能力，不用閹割成只送 TOS。
+    - 既有巨物從源頭就被擋下，徹底消滅無意識的 Token 浪費與重複序列化。
+
+### Q9：這個設計最後是怎麼落地的？有哪些地方不是從程式碼一眼看得出來的？
+- **檢查點在 `ai_turn` 入口**，AI 尚未被呼叫之前；不在 `peforth_run_forth` 內。因此 `post_dstack` 與 `keep_stack` 的邏輯完全沒有改動，這正是 Q8 的主張。
+- **只擋使用者發起的 turn**。AI 在 tool 內再呼叫的子代理（`in_ai_task`）不檢查；`with_dstack` 選項也不會傳進子代理。
+- **`with-dstack` 是一次性修飾詞**，與 `with-model` 等同族，在該 turn 啟動時被消費，不會殘留到下一個 turn。
+- **`cancel` 取代了 `cancel-task` 與 `ai-cancel`**，不保留別名。沒有任務可取消時只印提示，不再拋 `KernelError`。
+- **既有測試若先把東西放在 stack 上再呼叫 `(ai)`，必須加 `with-dstack`**，否則會被這個 guard 攔下而暫停。新寫這類測試時要注意。
+- **peforth 與 ChatLKK_CLI 兩邊同步實作**；本文件兩邊各存一份，內容相同。
+
 ## 5. 驗證範圍
 
 - `test_all.py`：

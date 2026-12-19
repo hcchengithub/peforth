@@ -20,7 +20,7 @@
 | :--- | :--- | :--- |
 | **Control Flow** | Python monolithic supervisor (`repl.py`, 1290+ lines) manages loops, terminal UI, history, and calls Forth via `vm.dictate()`. | Minimal Python bootloader (`main.py`, 9 lines). Forth boots itself, configures modules, and controls the REPL loop in `repl.f`. |
 | **Kernel Purity** | Kernel (`projectk.py`) mixed with legacy assumptions, older `ForthError`, and ad-hoc task mechanics. | Micro-kernel (`projectk.py`, ~450 lines) with zero external dependencies, strictly 2 seed words (`code` / `end-code`), uniform `KernelError`, and generator-based coroutine tasks. |
-| **AI Integration** | Scattered across multiple Python modules (`ai_bridge.py`, `ai_tools.py`, `session_store.py`) and bloated `f/ai.f` (86 KB). | Clean decoupling: `ai.py` provides raw OpenAI-compatible SSE streaming & security guard; `ai.f` defines Forth words (`ai:`, `trust-task`, `cancel-task`). |
+| **AI Integration** | Scattered across multiple Python modules (`ai_bridge.py`, `ai_tools.py`, `session_store.py`) and bloated `f/ai.f` (86 KB). | Clean decoupling: `ai.py` provides raw OpenAI-compatible SSE streaming & security guard; `ai.f` defines Forth words (`ai:`, `trust-task`, `cancel`). |
 | **Security Model** | Implicit or ad-hoc runtime checks. | Formal task-level security approval: every vocabulary word carries a `safe=True` or `safe=False` property. Untrusted AI tasks pause upon hitting unsafe words. |
 | **Regression Defense** | Ad-hoc pytest test files. | Triple-guard testing: Architectural AST contract tests, native Forth self-test (`selftest.f`), local Git pre-commit hook, and multi-OS/multi-Python CI matrix. |
 
@@ -76,7 +76,7 @@ flowchart TD
 
 4. **`ai.f` & `ai.py`**:
    - `ai.py`: Stateless HTTP SSE client using standard library `urllib`, tools definitions (`peforth_search_words`, `peforth_run_forth`), and the `security_aware_call` decorator.
-   - `ai.f`: Defines `trust-task`, `cancel-task`, and `ai:`.
+   - `ai.f`: Defines `trust-task`, `cancel`, and `ai:`.
 
 5. **`base.f`**:
    - Comprehensive Forth standard library inherited from peforth 2.0.0.
@@ -150,7 +150,7 @@ Every word registered in the dictionary carries a metadata property `safe` (bool
 4. **Human Review Actions**:
    - `resume`: Approves the single current step and resumes task execution.
    - `trust-task`: Adds the task to `trusted_ai_tasks`, whitelisting it for the remainder of its execution.
-   - `cancel-task`: Calls `task.cancel()` to abort the untrusted task immediately.
+   - `cancel`: Calls `task.cancel()` to abort the untrusted task immediately.
 
 ---
 
