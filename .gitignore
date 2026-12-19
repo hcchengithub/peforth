@@ -12,3 +12,4 @@ dist/
 .pytest_cache/
 *.log
 docs/development/peforth-devlog.txt
+user.f

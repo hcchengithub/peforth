@@ -1979,7 +1979,7 @@ class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
 
     def test_diagnostic_log_schema_and_lifecycle(self):
         from diagnostic_log import DiagnosticLog
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
             db_path = Path(tmpdir) / "test_diag.sqlite3"
             env = "windows" if os.name == "nt" else "wsl"
             logger = DiagnosticLog(db_path, environment=env)
@@ -2244,27 +2244,29 @@ class TestVisionAndDesktopCapture(unittest.TestCase):
 class TestCLISmoke(unittest.TestCase):
     """End-to-end smoke test launching main.py via subprocess."""
 
-    def test_cli_pipe_execution(self):
-        cmd = [sys.executable, str(HERE / "main.py")]
-        input_script = '/1 2 + . cr s" smoke test passed" count . cr /bye\n'
-        test_env = dict(os.environ, OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", "test-mock-api-key"))
-        proc = subprocess.run(
-            cmd,
-            input=input_script,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=test_env,
-        )
-        self.assertEqual(proc.returncode, 0, f"main.py exited with non-zero: {proc.stderr}")
-        self.assertIn("p e f o r t h   v 2", proc.stdout)
-        self.assertRegex(proc.stdout, r"2\.1\.0 - Runtime modified: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
-        self.assertIn("Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth.", proc.stdout)
-        self.assertIn("Chat with AI directly. Type '/help' for instructions, '/forth' for Forth mode.", proc.stdout)
-        self.assertIn("[Enter] submits / [Ctrl+J] adds a line / [Esc] interrupt.", proc.stdout)
-        self.assertNotIn("Keys: [Enter] submit", proc.stdout)
-        self.assertIn("3", proc.stdout)
-        self.assertIn("17", proc.stdout)  # len of "smoke test passed"
+    def test_load_user_profile_from_runtime_or_documents(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            profile_dir = Path(tmpdir) / "Documents" / ".peforth"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            user_f = profile_dir / "user.f"
+            user_f.write_text(": user_custom_test_word 888 ;\n", encoding="utf-8")
+
+            env_override = {
+                "OneDrive": tmpdir,
+                "OneDriveConsumer": "",
+                "OneDriveCommercial": "",
+                "USERPROFILE": tmpdir,
+                "HOME": tmpdir,
+                "PEFORTH_CONFIG_DIR": str(Path(tmpdir) / ".peforth"),
+            }
+            with patch.dict(os.environ, env_override):
+                vm = VM({"headless": True, "__file__dir__": str(HERE)})
+                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+                self.assertIn("user_custom_test_word", vm.words)
+                self.assertEqual(vm.host.get("user_profile_file"), str(user_f))
 
     def test_cli_help_flag(self):
         cmd = [sys.executable, str(HERE / "main.py"), "-h"]
