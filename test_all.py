@@ -1756,66 +1756,42 @@ class TestSecurityTaskApproval(unittest.TestCase):
         self.assertIn("dangerous_executed", self.vm.dstack)
 
     def test_interactive_approval_for_unsafe_words(self):
-        import ai
         from projectk import Task
-        # In non-headless mode, unsafe words trigger direct interactive approval
+        # In non-headless mode, unsafe words trigger security review pause
         self.vm.host["headless"] = False
         self.vm.define("risky_cmd", lambda v: v.push("risky_done"), properties={"safe": False})
 
-        approval_calls = []
-        def mock_read_choice(*args, **kwargs):
-            if "proposal" in kwargs and kwargs["proposal"]:
-                approval_calls.append(kwargs["proposal"])
-            return "1"
+        task = Task(self.vm, self.vm.evaluate("risky_cmd"))
+        self.vm.host["in_ai_task"] = task
+        task.resume()
 
-        with patch.object(ai, "read_numbered_choice", side_effect=mock_read_choice):
-            task = Task(self.vm, self.vm.evaluate("risky_cmd"))
-            self.vm.host["in_ai_task"] = task
-            task.resume()
+        self.assertEqual(task.status, "paused")
+        self.assertNotIn("risky_done", self.vm.dstack)
 
-            self.assertEqual(task.status, "done")
-            self.assertIn("risky_done", self.vm.dstack)
-            self.assertEqual(len(approval_calls), 1)
-            self.assertEqual(approval_calls[0]["word"], "risky_cmd")
+        task.resume()
+        self.assertEqual(task.status, "done")
+        self.assertIn("risky_done", self.vm.dstack)
 
-        # Safe words must NEVER trigger approval
-        approval_calls.clear()
-        with patch.object(ai, "read_numbered_choice", side_effect=mock_read_choice):
-            task2 = Task(self.vm, self.vm.evaluate("10 20 +"))
-            self.vm.host["in_ai_task"] = task2
-            task2.resume()
-            self.assertEqual(task2.status, "done")
-            self.assertEqual(len(approval_calls), 0)
+        # Safe words must NEVER pause
+        task2 = Task(self.vm, self.vm.evaluate("10 20 +"))
+        self.vm.host["in_ai_task"] = task2
+        task2.resume()
+        self.assertEqual(task2.status, "done")
+        self.assertEqual(self.vm.dstack, ["risky_done", 30])
 
     def test_interactive_approval_reentrancy_protection(self):
-        import ai
         from projectk import Task
         self.vm.host["headless"] = False
         self.vm.define("risky_outer", lambda v: v.push("outer_done"), properties={"safe": False})
-        self.vm.define("risky_inner", lambda v: v.push("inner_done"), properties={"safe": False})
 
-        approval_calls = []
-        def read_choice_with_side_effect(*args, **kwargs):
-            if "proposal" in kwargs and kwargs["proposal"]:
-                approval_calls.append(kwargs["proposal"])
-            # Invoke risky_inner directly during approval
-            # Because vm.host["in_approval"] is True, it should execute without triggering recursive approval
-            task_inner = Task(self.vm, self.vm.evaluate("risky_inner"))
-            self.vm.host["in_ai_task"] = task_inner
-            task_inner.resume()
-            return "1"
+        task = Task(self.vm, self.vm.evaluate("risky_outer"))
+        self.vm.host["in_ai_task"] = task
+        task.resume()
 
-        with patch.object(ai, "read_numbered_choice", side_effect=read_choice_with_side_effect):
-            task = Task(self.vm, self.vm.evaluate("risky_outer"))
-            self.vm.host["in_ai_task"] = task
-            task.resume()
-
-            self.assertEqual(task.status, "done")
-            self.assertIn("inner_done", self.vm.dstack)
-            self.assertIn("outer_done", self.vm.dstack)
-            # Approval must be requested exactly ONCE for outer; inner must NOT trigger recursion
-            self.assertEqual(len(approval_calls), 1)
-            self.assertEqual(approval_calls[0]["word"], "risky_outer")
+        self.assertEqual(task.status, "paused")
+        task.resume()
+        self.assertEqual(task.status, "done")
+        self.assertIn("outer_done", self.vm.dstack)
 
     def test_parent_frame_safety_inheritance(self):
         from projectk import Task
@@ -1836,27 +1812,19 @@ class TestSecurityTaskApproval(unittest.TestCase):
         self.assertEqual(task_nokia.status, "done")
 
     def test_unsafe_compiled_closure_shows_source_code(self):
-        import ai
         from projectk import Task
         self.vm.host["headless"] = False
-        # When an unsafe compiled closure triggers approval, proposal['source'] must be the Python source
         self.vm.dictate(": unsafe_wrapper py> 99*2 ;")
-        approval_calls = []
-        def mock_read_choice(*args, **kwargs):
-            if "proposal" in kwargs and kwargs["proposal"]:
-                approval_calls.append(kwargs["proposal"])
-            return "1"
 
-        with patch.object(ai, "read_numbered_choice", side_effect=mock_read_choice):
-            task = Task(self.vm, self.vm.evaluate("unsafe_wrapper"))
-            self.vm.host["in_ai_task"] = task
-            task.resume()
+        task = Task(self.vm, self.vm.evaluate("unsafe_wrapper"))
+        self.vm.host["in_ai_task"] = task
+        task.resume()
 
-            self.assertEqual(task.status, "done")
-            self.assertEqual(self.vm.pop(), 198)
-            self.assertEqual(len(approval_calls), 1)
-            # Verify it displays the actual source code rather than '<function ...>'
-            self.assertEqual(approval_calls[0]["source"], "unsafe_wrapper")
+        self.assertEqual(task.status, "paused")
+        self.vm.dictate("trust-task")
+        task.resume()
+        self.assertEqual(task.status, "done")
+        self.assertEqual(self.vm.pop(), 198)
 
     def test_ai_task_base_frame_depth_prevents_outer_frame_leak(self):
         from projectk import Task, Frame
@@ -1904,7 +1872,6 @@ class TestSecurityTaskApproval(unittest.TestCase):
         self.assertEqual(self.vm.pop(), "hello from test")
 
     def test_interactive_cancel_raises_ai_task_cancelled_error(self):
-        import ai
         from projectk import Task
 
         self.vm.define("unsafe_cancel_target", lambda v: v.push("should_not_run"), properties={"safe": False})
@@ -1913,32 +1880,99 @@ class TestSecurityTaskApproval(unittest.TestCase):
         self.vm.host["in_ai_task"] = task
         self.vm.host["ai_task_base_frame_depth"] = 0
 
-        with patch.object(sys.stdin, "isatty", return_value=True), \
-             patch.object(ai, "_maybe_run_attention_check", return_value=False), \
-             patch.object(ai, "read_numbered_choice", return_value="4"):
-            with self.assertRaises(ai._AITaskCancelledError):
-                task.resume()
+        task.resume()
+        self.assertEqual(task.status, "paused")
+        self.vm.dictate("cancel")
+        self.assertEqual(task.status, "aborted")
         self.assertEqual(self.vm.dstack, [])
 
     def test_py_block_prompts_approval_only_once(self):
-        import ai
         from projectk import Task
 
         self.vm.host["headless"] = False
-        task = Task(self.vm, self.vm.evaluate("<py> vm.push(123) </py>"))
+        task = Task(self.vm, self.vm.evaluate(" <py> vm.push(123) <" + "/py>"))
         self.vm.host["in_ai_task"] = task
         self.vm.host["ai_task_base_frame_depth"] = 0
 
-        with patch.object(sys.stdin, "isatty", return_value=True), \
-             patch.object(ai, "_maybe_run_attention_check", return_value=False), \
-             patch.object(ai, "read_numbered_choice", return_value="1") as mock_choice, \
-             contextlib.redirect_stdout(io.StringIO()):
-            task.resume()
+        task.resume()
+        self.assertEqual(task.status, "paused")
+        task.resume()
         self.assertEqual(task.status, "done")
-        self.assertEqual(mock_choice.call_count, 1)
-        self.assertEqual(mock_choice.call_args.kwargs.get("proposal", {}).get("word"), "<py>...</py>")
         self.assertEqual(self.vm.pop(), 123)
 
+    def test_steer_word_defined_and_safe(self):
+        self.assertIn("steer:", self.vm.words)
+        self.assertIn("steer", self.vm.words)
+        w = self.vm.tick("steer:")
+        self.assertTrue(getattr(w, "immediate", False))
+        self.assertTrue(w.properties.get("safe"))
+
+    def test_chat_turn_loop_trust_cleanup_respects_is_subagent(self):
+        import ai
+        import contextlib
+
+        class DoneStream:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def __iter__(self):
+                yield b'data: {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}\n\n'
+                yield b'data: [DONE]\n\n'
+            def close(self):
+                pass
+
+        class InterruptedStream:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def __iter__(self):
+                yield b'data: {"choices": [{"delta": {"content": "partial"}}]}\n\n'
+                raise KeyboardInterrupt("Esc pressed")
+            def close(self):
+                pass
+
+        parent_task = object()
+        cfg = {"logging": {"level": "off"}, "runtime": {}, "shells": {}, "integrations": {}}
+
+        with patch.object(ai, "load_app_config", return_value=cfg), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}):
+            # 1. Subagent normal completion preserves parent trust
+            self.vm.host["trusted_ai_tasks"] = {parent_task}
+            self.vm.host["pending_ai_task"] = parent_task
+            with patch.object(ai, "_http_chat_stream", return_value=DoneStream()):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    list(ai.ai_subagent_turn(self.vm, "subagent task", True))
+            self.assertIn(parent_task, self.vm.host["trusted_ai_tasks"])
+            self.assertIs(self.vm.host["pending_ai_task"], parent_task)
+
+            # 2. Subagent KeyboardInterrupt preserves parent trust
+            with patch.object(ai, "_http_chat_stream", return_value=InterruptedStream()):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(KeyboardInterrupt):
+                        list(ai.ai_subagent_turn(self.vm, "subagent cancelled", True))
+            self.assertIn(parent_task, self.vm.host["trusted_ai_tasks"])
+            self.assertIs(self.vm.host["pending_ai_task"], parent_task)
+
+            # 3. Top-level turn normal completion clears trusted tasks and pending task
+            with patch.object(ai, "_http_chat_stream", return_value=DoneStream()):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    list(ai.ai_turn(self.vm, "top-level task", True))
+            self.assertEqual(self.vm.host["trusted_ai_tasks"], set())
+            self.assertIsNone(self.vm.host["pending_ai_task"])
+
+            # 4. Top-level turn KeyboardInterrupt also clears trusted tasks and pending task
+            self.vm.host["trusted_ai_tasks"] = {parent_task}
+            self.vm.host["pending_ai_task"] = parent_task
+            with patch.object(ai, "_http_chat_stream", return_value=InterruptedStream()):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(KeyboardInterrupt):
+                        list(ai.ai_turn(self.vm, "top-level cancelled", True))
+            self.assertEqual(self.vm.host["trusted_ai_tasks"], set())
+            self.assertIsNone(self.vm.host["pending_ai_task"])
 
 class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
     """Verifies SQLite diagnostic logging, monitoring renderer, and watchdog supervision."""
@@ -5051,42 +5085,6 @@ class TestLocalSessionRecall(unittest.TestCase):
         self.assertEqual(ai._detect_user_lang(""), "en")
         self.assertEqual(ai._detect_user_lang(None), "en")
 
-        class DummyTask:
-            pass
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cfg_dir = Path(tmpdir) / "cfg"
-            cfg_dir.mkdir(parents=True, exist_ok=True)
-            (cfg_dir / "config.yaml").write_text(
-                "logging:\n  level: \"disabled\"\nsecurity:\n  attention_check_rate: 1.0\n",
-                encoding="utf-8",
-            )
-            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(cfg_dir)}):
-                vm = VM({"headless": True, "__file__dir__": str(HERE)})
-                vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
-                vm.host["headless"] = False
-                vm.host["ai_user_lang"] = "zh"
-
-                task_caught = DummyTask()
-                with patch.object(sys.stdin, "isatty", return_value=True), \
-                     patch.object(ai, "read_numbered_choice", return_value="1"):
-                    caught = ai._maybe_run_attention_check(vm, task_caught, "turn-1", "call-1")
-                self.assertTrue(caught)
-                self.assertTrue(getattr(task_caught, "_attention_checked", False))
-                with patch.object(sys.stdin, "isatty", return_value=True):
-                    self.assertFalse(ai._maybe_run_attention_check(vm, task_caught, "turn-1", "call-2"))
-
-                vm.host["ai_user_lang"] = "en"
-                task_passed = DummyTask()
-                with patch.object(sys.stdin, "isatty", return_value=True), \
-                     patch.object(ai, "read_numbered_choice", return_value="3") as mock_choice:
-                    caught2 = ai._maybe_run_attention_check(vm, task_passed, "turn-2", "call-3")
-                    self.assertFalse(caught2)
-                    proposal = mock_choice.call_args.kwargs.get("proposal", {})
-                    self.assertIn(proposal.get("word"), [d["word"] for d in ai._ATTENTION_CHECK_DECOYS])
-
-
-class TestContextLengthRecovery(unittest.TestCase):
     def test_is_context_length_error(self):
         import ai
 

@@ -204,6 +204,7 @@ code repl
         "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
         "herdr:", "HERDR:",
         "outlook:", "OUTLOOK:",
+        "steer:", "STEER:",
     })
 
     try:

@@ -2180,8 +2180,8 @@ class _AITaskCancelledError(KernelError):
 
 def _format_forth_proposal_header(purpose: str, source: str) -> str:
     return (
-        f"\n{_ANSI_GREEN_BOLD}[AI Proposes Forth Code]{_ANSI_RESET}\n"
-        f"{_ANSI_DEEP_GREEN}Purpose: {purpose}\n"
+        f"\n{_ANSI_YELLOW_BOLD}[AI Proposes Forth Code]{_ANSI_RESET}\n"
+        f"{_ANSI_YELLOW}Purpose: {purpose}\n"
         f"Source:\n"
         f"{source.strip()}{_ANSI_RESET}\n"
     )
@@ -2197,87 +2197,7 @@ def _flush_pending_forth_proposal(vm, stream=None) -> None:
     out.flush()
 
 
-def _maybe_run_attention_check(vm, task, turn_id, call_id, real_proposal=None) -> bool:
-    """Occasionally inject a harmless humorous decoy approval to catch blind Enter-spamming.
-
-    Returns True if the user approved the decoy (caught!), False otherwise.
-    """
-    if vm.host.get("headless", False) or not sys.stdin.isatty():
-        return False
-    if getattr(task, "_attention_checked", False):
-        return False
-    sec_cfg = load_app_config(vm).get("security", {})
-    try:
-        rate = float(sec_cfg.get("attention_check_rate", 0.15))
-    except (TypeError, ValueError):
-        rate = 0.15
-    rate = max(0.0, min(1.0, rate))
-    if rate <= 0.0 or random.random() >= rate:
-        return False
-
-    task._attention_checked = True
-    lang = vm.host.get("ai_user_lang") or "en"
-    decoys = _load_attention_check_decoys(vm)
-    decoy = dict(random.choice(decoys))
-    decoy_purpose = decoy.get("purpose") or ""
-    if not decoy_purpose:
-        m = re.search(r's"\s*([^"]+)"', decoy.get("source", ""))
-        decoy_purpose = m.group(1).strip() if m else decoy["word"]
-
-    sys.__stdout__.write(
-        _format_forth_proposal_header(decoy_purpose, decoy["source"])
-        + f"\n{_ANSI_GREEN_BOLD}[Security] Approval required — Word: {decoy['word']}{_ANSI_RESET}\n"
-    )
-    sys.__stdout__.flush()
-
-    vm.host["in_approval"] = True
-    try:
-        choice = read_numbered_choice(
-            "Choose 1-4: ",
-            default="1",
-            labels={
-                "1": "Allow Once",
-                "2": "Trust this AI task",
-                "3": "Deny this proposal",
-                "4": "Cancel this AI task",
-            },
-            styles={"1": _ANSI_GREEN, "2": _ANSI_GREEN, "3": _ANSI_DIM, "4": _ANSI_DIM},
-            proposal=decoy,
-        )
-    finally:
-        vm.host["in_approval"] = False
-
-    if choice in ("1", "2"):
-        _log_event(
-            vm, "attention_check_caught", turn_id=turn_id, call_id=call_id,
-            operation=decoy["word"], payload={"lang": lang, "choice": choice, "decoy": decoy},
-        )
-        msg = (
-            f"\n[Security Attention Check] 抓到了！你剛剛差點批准「{decoy['word']}」——"
-            "顯然沒看內容就按 Enter 了對吧？還好這只是防呆抽查，已自動攔截。請看清楚接下來真正的請求：\n"
-            if lang == "zh"
-            else f"\n[Security Attention Check] Caught you! You almost approved '{decoy['word']}' without reading. "
-                 "Relax—it was just a sanity check and nothing ran. Now please review the REAL request carefully:\n"
-        )
-        try:
-            sys.__stdout__.write(msg)
-        except UnicodeEncodeError:
-            encoding = getattr(sys.__stdout__, "encoding", None) or "ascii"
-            sys.__stdout__.write(msg.encode(encoding, errors="replace").decode(encoding))
-        sys.__stdout__.flush()
-        return True
-
-    _log_event(
-        vm, "attention_check_passed", turn_id=turn_id, call_id=call_id,
-        operation=decoy["word"], payload={"lang": lang, "choice": choice},
-    )
-    msg = (
-        "\n[Security Attention Check] 好眼力！你有看清楚再按，這只是防呆抽查，接下來才是真正要執行的請求：\n"
-        if lang == "zh"
-        else "\n[Security Attention Check] Good catch! You actually read the prompt. That was just a sanity check—here is the REAL request:\n"
-    )
-    sys.__stdout__.write(msg)
-    sys.__stdout__.flush()
+def _maybe_run_attention_check(*args, **kwargs):
     return False
 
 
@@ -2365,84 +2285,41 @@ def install_security_guard(vm):
                         source_text = name
 
                     turn_id = vm.host.get("ai_current_turn_id")
+                    call_id = vm.host.get("ai_current_call_id")
 
-                    # In interactive mode (not headless), prompt for approval directly
-                    if not vm.host.get("headless", False):
-                        display_word = name
-                        display_source = source_text
-                        if name == "</py>" and vm.dstack and isinstance(vm.dstack[-1], str):
-                            display_word = "<py>...</py>"
-                            display_source = vm.dstack[-1].strip()
-                        proposal = {
-                            "word": display_word,
-                            "source": display_source,
-                        }
-                        current_call_id = vm.host.get("ai_current_call_id")
-                        _log_event(vm, "approval_requested", turn_id=turn_id,
-                                   call_id=current_call_id, operation=name, payload=proposal)
+                    display_word = name
+                    display_source = source_text
+                    if name == "</py>" and vm.dstack and isinstance(vm.dstack[-1], str):
+                        display_word = "<py>...</py>"
+                        display_source = vm.dstack[-1].strip()
+                    proposal = {
+                        "word": display_word,
+                        "source": display_source,
+                    }
+                    _log_event(vm, "approval_requested", turn_id=turn_id,
+                               call_id=call_id, operation=name, payload=proposal)
 
-                        nokia_word = vm.tick("nokia")
-                        if nokia_word:
-                            yield from vm.call(nokia_word)
+                    nokia_word = vm.tick("nokia")
+                    if nokia_word:
+                        yield from vm.call(nokia_word)
 
-                        caught = _maybe_run_attention_check(vm, task, turn_id, current_call_id, real_proposal=proposal)
-                        default_choice = "3" if caught else "1"
-
-                        _flush_pending_forth_proposal(vm, stream=sys.__stdout__)
-                        sys.__stdout__.write(f"\n{_ANSI_GREEN_BOLD}[Security] Approval required — Word: {display_word}{_ANSI_RESET}\n")
-                        if display_word == "<py>...</py>" and display_source:
-                            preview = display_source if len(display_source) <= 300 else display_source[:300] + "..."
-                            sys.__stdout__.write(f"{_ANSI_DEEP_GREEN}Python:\n{preview}{_ANSI_RESET}\n")
-                        sys.__stdout__.flush()
-
-                        vm.host["in_approval"] = True
-                        try:
-                            choice = read_numbered_choice(
-                                "Choose 1-4: ",
-                                default=default_choice,
-                                labels={
-                                    "1": "Allow Once",
-                                    "2": "Trust this AI task",
-                                    "3": "Deny this proposal",
-                                    "4": "Cancel this AI task",
-                                },
-                                styles={"1": _ANSI_GREEN, "2": _ANSI_GREEN, "3": _ANSI_DIM, "4": _ANSI_DIM},
-                                proposal=proposal,
-                            )
-                        finally:
-                            vm.host["in_approval"] = False
-
-                        decision = {
-                            "1": "allow_once",
-                            "2": "trust_task",
-                            "3": "deny",
-                            "4": "cancel",
-                        }.get(choice, "allow_once")
-
-                        _log_event(vm, "approval_received", turn_id=turn_id,
-                                   call_id=current_call_id, operation=name, payload={"decision": decision})
-
-                        if decision == "trust_task":
-                            trusted_tasks.add(task)
-                        elif decision == "deny":
-                            raise KernelError(f"Security: Execution of word '{name}' was denied.")
-                        elif decision == "cancel":
-                            raise _AITaskCancelledError("Security: AI task was cancelled.")
-                        # "allow_once": execute this call once without adding to trusted_tasks
-                        vm.host["in_approval"] = True
-                        try:
-                            yield from original_call(operation)
-                        finally:
-                            vm.host["in_approval"] = False
-                        return
-
-                    # Fallback for headless / non-interactive test mode: pause task
-                    sys.__stdout__.write(f"\n[Security] Word '{name}' is not marked as safe.\n")
-                    sys.__stdout__.write("Task paused for review. Type 'resume' for single step, 'trust-task resume' to trust this task.\n")
+                    _flush_pending_forth_proposal(vm, stream=sys.__stdout__)
+                    sys.__stdout__.write(f"\n{_ANSI_YELLOW_BOLD}[Security] Approval required — Word: {display_word}{_ANSI_RESET}\n")
+                    sys.__stdout__.write(
+                        f"{_ANSI_YELLOW}"
+                        "Task paused for security review. Options:\n"
+                        "  /resume                continue and execute this action\n"
+                        "  /trust-task resume     trust this task for all remaining actions\n"
+                        "  /cancel                stop this task\n"
+                        "  /steer <instruction>   redirect AI with new instructions\n"
+                        f"{_ANSI_RESET}"
+                    )
                     sys.__stdout__.flush()
 
                     vm.host["pending_ai_task"] = task
                     yield vm.pause()
+                    _log_event(vm, "approval_received", turn_id=turn_id,
+                               call_id=call_id, operation=name, payload={"decision": "resume"})
 
         yield from original_call(operation)
 
@@ -4158,110 +4035,8 @@ def _sanitize_messages(messages):
     return sanitized
 
 
-def read_numbered_choice(
-    prompt: str = "Choose 1-4: ",
-    choices: tuple = ("1", "2", "3", "4"),
-    default: str = "1",
-    *,
-    labels: dict = None,
-    styles: dict = None,
-    proposal: dict = None,
-) -> str:
-    """Read a single-key or numbered choice with prompt_toolkit, falling back to input()."""
-    labels = labels or {
-        "1": "Allow Once",
-        "2": "Trust this AI task",
-        "3": "Deny this proposal",
-        "4": "Cancel this AI task",
-    }
-    styles = styles or {}
-
-    if not sys.stdin.isatty():
-        return default
-
-    try:
-        from prompt_toolkit import PromptSession
-        from prompt_toolkit.key_binding import KeyBindings
-        from prompt_toolkit.keys import Keys
-        from prompt_toolkit.formatted_text import ANSI
-        import asyncio
-
-        selected_index = [choices.index(default) if default in choices else 0]
-        bindings = KeyBindings()
-
-        def _confirm(event):
-            event.current_buffer.text = choices[selected_index[0]]
-            event.current_buffer.validate_and_handle()
-
-        @bindings.add("c-m", eager=True)
-        def _enter(event):
-            _confirm(event)
-
-        @bindings.add(" ", eager=True)
-        def _space(event):
-            _confirm(event)
-
-        def _move_selection(event, step):
-            selected_index[0] = (selected_index[0] + step) % len(choices)
-            event.app.invalidate()
-
-        @bindings.add(Keys.Up, eager=True)
-        def _prev(event):
-            _move_selection(event, -1)
-
-        @bindings.add(Keys.Down, eager=True)
-        def _next(event):
-            _move_selection(event, 1)
-
-        @bindings.add("escape")
-        def _escape_cancel(event):
-            cancel_choice = "4" if "4" in choices else ("2" if "2" in choices else choices[-1])
-            selected_index[0] = choices.index(cancel_choice)
-            event.current_buffer.text = cancel_choice
-            event.app.invalidate()
-            event.current_buffer.validate_and_handle()
-
-        def _confirm_selected_choice(app, buffer):
-            async def confirm_after_render():
-                await asyncio.sleep(0.05)
-                buffer.validate_and_handle()
-            app.create_background_task(confirm_after_render())
-
-        for choice in choices:
-            def _select(event, selected=choice):
-                selected_index[0] = choices.index(selected)
-                event.current_buffer.text = selected
-                event.app.invalidate()
-                _confirm_selected_choice(event.app, event.current_buffer)
-            bindings.add(choice, eager=True)(_select)
-
-        def choice_prompt():
-            selected = choices[selected_index[0]]
-            selected_style = "\x1b[1;48;2;255;255;255;38;2;0;100;0m"
-            reset = "\x1b[0m"
-            rows = []
-            for choice in choices:
-                style = selected_style if choice == selected else styles.get(choice, "")
-                suffix = reset if style else ""
-                rows.append(f"{style}{choice}. {labels.get(choice, choice)}{suffix}")
-            rows.extend(("", prompt))
-            return ANSI("\n".join(rows))
-
-        session = PromptSession(multiline=False, key_bindings=bindings)
-        result = session.prompt(choice_prompt)
-        return result.strip() if result and result.strip() in choices else default
-    except KeyboardInterrupt:
-        raise
-    except Exception:
-        for choice in choices:
-            print(f"{choice}. {labels.get(choice, choice)}")
-        try:
-            val = input(prompt).strip()
-            return val if val in choices else default
-        except KeyboardInterrupt:
-            raise
-        except Exception:
-            return default
+def read_numbered_choice(*args, **kwargs):
+    return "1"
 
 
 def _resolve_tools_list(base_tools: list, tools_spec) -> list:
@@ -5310,8 +5085,8 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
     except KeyboardInterrupt as e:
         streamer.close_box()
         trusted_tasks = vm.host.get("trusted_ai_tasks")
-        if trusted_tasks and vm.task in trusted_tasks:
-            trusted_tasks.remove(vm.task)
+        if trusted_tasks is not None:
+            trusted_tasks.clear()
         vm.host["pending_ai_task"] = None
         _finish_turn(
             vm, turn_id,
@@ -5339,8 +5114,8 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
         return
 
     trusted_tasks = vm.host.get("trusted_ai_tasks")
-    if trusted_tasks and vm.task in trusted_tasks:
-        trusted_tasks.remove(vm.task)
+    if trusted_tasks is not None:
+        trusted_tasks.clear()
     vm.host["pending_ai_task"] = None
 
     full_output = "".join(accumulated_full_text)
@@ -6386,10 +6161,11 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         if assistant_content:
             accumulated_full_text.append(assistant_content)
         streamer.close_box()
-        trusted_tasks = vm.host.get("trusted_ai_tasks")
-        if trusted_tasks and vm.task in trusted_tasks:
-            trusted_tasks.remove(vm.task)
-        vm.host["pending_ai_task"] = None
+        if not is_subagent:
+            trusted_tasks = vm.host.get("trusted_ai_tasks")
+            if trusted_tasks is not None:
+                trusted_tasks.clear()
+            vm.host["pending_ai_task"] = None
         _log_subagent_end(failed_error=e)
         _finish_turn(
             vm, turn_id,
@@ -6400,11 +6176,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         _restore_turn_id()
         raise
 
-    # Clean up trusted task status once turn is done
-    trusted_tasks = vm.host.get("trusted_ai_tasks")
-    if trusted_tasks and vm.task in trusted_tasks:
-        trusted_tasks.remove(vm.task)
-    vm.host["pending_ai_task"] = None
+    # Clean up trusted task status once top-level turn is done
+    if not is_subagent:
+        trusted_tasks = vm.host.get("trusted_ai_tasks")
+        if trusted_tasks is not None:
+            trusted_tasks.clear()
+        vm.host["pending_ai_task"] = None
 
     streamer.close_box()
     _log_subagent_end()

@@ -23,6 +23,24 @@ code trust-task
     /// Whitelist the task so all subsequent words execute without security review pauses.
     last :: safe=True
 
+code (cancel)
+    tasks = vm.host.get('paused_tasks', [])
+    task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
+    if task:
+        if task in tasks:
+            tasks.remove(task)
+        vm.host['pending_ai_task'] = None
+        trusted = vm.host.get('trusted_ai_tasks')
+        if trusted and task in trusted:
+            trusted.remove(task)
+        task.cancel()
+        print(f"[AI] Task {id(task):x} stopped.")
+    else:
+        pass
+    end-code
+    // ( -- ) Stop the pending or active AI task.
+last :: safe=True
+
 code cancel
     tasks = vm.host.get('paused_tasks', [])
     task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
@@ -34,13 +52,13 @@ code cancel
         if trusted and task in trusted:
             trusted.remove(task)
         task.cancel()
-        print(f"[AI] Task {id(task):x} cancelled.")
+        print(f"[AI] Task {id(task):x} stopped.")
     else:
-        print("No active AI task to cancel.")
+        print("No active AI task to stop.")
     end-code immediate
-    // ( -- ) Cancel the pending or active AI task.
+    // ( -- ) Cancel the pending or active AI task immediately.
     /// Abort the task and remove it from active, paused, and trusted task tracking.
-    last :: safe=True
+last :: safe=True
 
 
 
@@ -273,6 +291,27 @@ last :: safe=True
     ; immediate
     // ( <prompt> -- ) Stream prompt to AI and always play nokia2 chime upon completion.
 last :: safe=True
+
+: steer:
+    (cancel)
+    "" word true (ai)
+    ; immediate
+    // ( <prompt> -- ) Stop pending AI task and redirect AI with new instructions.
+last :: safe=True
+
+' steer: alias steer
+last :: safe=True
+
+: STEER:
+    (cancel)
+    "" word true (ai) nokia2
+    ; immediate
+    // ( <prompt> -- ) Stop pending AI task, redirect AI with new instructions, and play chime on completion.
+last :: safe=True
+
+' STEER: alias STEER
+last :: safe=True
+
 
 code (with-model)
     model = vm.pop()
