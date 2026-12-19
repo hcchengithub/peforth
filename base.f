@@ -1052,12 +1052,24 @@ code (s)
     remaining = vm.input.remaining
     chars = []
     idx = 0
+    escape_map = {
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "\\": "\\",
+    }
     while idx < len(remaining):
         ch = remaining[idx]
-        if ch == "\\" and idx + 1 < len(remaining) and remaining[idx + 1] in (delim, "\\"):
-            chars.append(remaining[idx + 1])
-            idx += 2
-            continue
+        if ch == "\\" and idx + 1 < len(remaining):
+            nxt = remaining[idx + 1]
+            if nxt == delim:
+                chars.append(delim)
+                idx += 2
+                continue
+            elif nxt in escape_map:
+                chars.append(escape_map[nxt])
+                idx += 2
+                continue
         if ch == delim:
             break
         chars.append(ch)
@@ -1073,17 +1085,17 @@ code (s)
         vm.push(val)
     end-code
     // ( delim -- string ) Internal engine for parsing string delimited by delim.
-    /// Parses input stream up to delim with conservative backslash escape support (\delim -> delim, \\ -> \).
-    /// Other backslashes (e.g. \n, \t) remain verbatim. Strips one leading space, then pushes or compiles the literal.
+    /// Parses input stream up to delim with backslash escape support (\n, \r, \t, \delim -> delim, \\ -> \).
+    /// Unrecognized escapes (e.g. \x) remain verbatim. Strips one leading space, then pushes or compiles the literal.
 last :: safe=True
 
 code (string-quote-doc)
     w = vm.latest
     d = w.body[0] if getattr(w, "body", None) else '"'
-    w.help = f"( <string>{d} -- string ) Parse string delimited by {d} (supports \\{d} and \\\\ escaping)."
+    w.help = f"( <string>{d} -- string ) Parse string delimited by {d} (supports \\n, \\r, \\t, \\{d}, and \\\\ escaping)."
     w.comment = (
         f"Part of the s[\"'`|^/] string family. Delimiter is {d!r}.\n"
-        f"Reads up to {d!r} with conservative backslash escaping (\\{d} and \\\\; other backslashes kept verbatim).\n"
+        f"Reads up to {d!r} with backslash escaping (\\n, \\r, \\t, \\{d}, and \\\\; unrecognized escapes kept verbatim).\n"
         f"Strips one leading space if present.\n"
         f"Friends: s\" s' s` s| s^ s/ and <text> ... </text>.\n"
         f"If your text contains {d!r}, use \\{d} or an alternative delimiter from Friends."
@@ -1101,7 +1113,7 @@ last :: safe=True
     // ( delim <name> -- ) Define an immediate string quote word for delim.
     /// Factor for the s["'`|^/] family via create ... does>.
     /// Automatically populates the child word's help, comment, and safe=True property.
-    /// Child words support conservative backslash escaping for delim and \\.
+    /// Child words support backslash escaping for \n, \r, \t, delim, and \\.
 last :: safe=True
 
 char " string-quote s"
@@ -1124,11 +1136,11 @@ last :: safe=True
 code (print-string-quote-doc)
     w = vm.latest
     d = w.body[0] if getattr(w, "body", None) else '"'
-    w.help = f"( <string>{d} -- ) Parse and print text up to the next {d} (supports \\{d} and \\\\ escaping)."
+    w.help = f"( <string>{d} -- ) Parse and print text up to the next {d} (supports \\n, \\r, \\t, \\{d}, and \\\\ escaping)."
     w.comment = (
         f"Part of the .[\"'`|^/] print-string family. Delimiter is {d!r}.\n"
         f"Prints immediately while interpreting; inside a colon definition, compiles the text and prints it when called. Does not append a newline.\n"
-        f"Supports conservative backslash escaping (\\{d} and \\\\; other backslashes kept verbatim).\n"
+        f"Supports backslash escaping (\\n, \\r, \\t, \\{d}, and \\\\; unrecognized escapes kept verbatim).\n"
         f"Friends: .\" .' .` .| .^ ./\n"
         f"If your text contains {d!r}, use \\{d} or an alternative delimiter from Friends."
     )

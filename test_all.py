@@ -748,7 +748,7 @@ class TestSafePropertyAudit(unittest.TestCase):
             self.assertIsNotNone(w)
             self.assertTrue(w.properties.get("safe"))
             self.assertIn("escaping", w.help)
-            self.assertIn("conservative backslash escaping", w.comment)
+            self.assertIn("backslash escaping", w.comment)
             self.assertIn("Friends: s\"", w.comment)
 
     def test_dot_string_delimiters(self):
@@ -773,7 +773,7 @@ class TestSafePropertyAudit(unittest.TestCase):
             self.assertIsNotNone(w)
             self.assertTrue(w.properties.get("safe"))
             self.assertIn("escaping", w.help)
-            self.assertIn("conservative backslash escaping", w.comment)
+            self.assertIn("backslash escaping", w.comment)
             self.assertIn("Friends: .\"", w.comment)
 
         # Compilation mode inside colon definitions
@@ -825,11 +825,18 @@ class TestSafePropertyAudit(unittest.TestCase):
         self.vm.dictate(r's" C:\\path\\to\\dir"')
         self.assertEqual(self.vm.pop(), r'C:\path\to\dir')
 
-        # 3. Unrecognized escapes (\n, \t, etc.) are kept verbatim
-        self.vm.dictate(r's" C:\new\tools\test"')
-        self.assertEqual(self.vm.pop(), r'C:\new\tools\test')
+        # 3. Standard escapes (\n, \r, \t) are translated
+        self.vm.dictate(r's" abc\n123"')
+        self.assertEqual(self.vm.pop(), "abc\n123")
 
-        # 4. Trailing backslash before delimiter
+        self.vm.dictate(r's" col1\tcol2"')
+        self.assertEqual(self.vm.pop(), "col1\tcol2")
+
+        # 4. Unrecognized escapes (\k, etc.) are kept verbatim
+        self.vm.dictate(r's" C:\keep\verbatim"')
+        self.assertEqual(self.vm.pop(), r'C:\keep\verbatim')
+
+        # 5. Trailing backslash before delimiter
         self.vm.dictate(r's" ends with backslash\\"')
         self.assertEqual(self.vm.pop(), 'ends with backslash\\')
 
