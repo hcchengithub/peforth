@@ -966,3 +966,137 @@ code line-notify
     /// If integrations.line_disabled is true, prepares payload without sending (status_code=200, disabled=True).
     /// Example: s" Build completed successfully!" line-notify .
 last :: safe=False
+code (md)
+    import os
+    import sys
+    import html
+    import json
+    import webbrowser
+    from pathlib import Path
+
+    text = vm.pop()
+    if not isinstance(text, str) or not text.strip():
+        print("[md] 沒有可渲染的內容。")
+        return
+
+    try:
+        import ai
+        tmp_dir = ai._runtime_config_path(vm) / "tmp"
+    except Exception:
+        fallback_name = ".chatlkk" if "chatlkk" in sys.argv[0].lower() else ".peforth"
+        tmp_dir = Path.home() / fallback_name / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    # 產出 .md 檔供使用者取用 raw markdown
+    md_path = tmp_dir / "rendered-output.md"
+    md_path.write_text(text, encoding="utf-8")
+
+    # 產出含 Mermaid 與 GitHub 風格排版的 HTML 檔並直接開啟，確保 100% 渲染體驗
+    html_path = tmp_dir / "rendered-output.html"
+    escaped_pre = html.escape(text)
+    json_raw = json.dumps(text)
+    page_title = "ChatLKK Rendered Output" if "chatlkk" in sys.argv[0].lower() else "peforth Rendered Output"
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{page_title}</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.8.1/github-markdown.min.css">
+<style>
+  body {{
+    box-sizing: border-box;
+    min-width: 200px;
+    max-width: 980px;
+    margin: 0 auto;
+    padding: 45px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  }}
+  @media (prefers-color-scheme: dark) {{
+    body {{ background-color: #0d1117; color: #c9d1d9; }}
+  }}
+  @media (max-width: 767px) {{
+    body {{ padding: 15px; }}
+  }}
+  .mermaid {{
+    display: flex;
+    justify-content: center;
+    background: transparent;
+    margin: 20px 0;
+  }}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+</head>
+<body class="markdown-body">
+<div id="content"><pre style="white-space: pre-wrap;">{escaped_pre}</pre></div>
+<script>
+  if (typeof marked !== 'undefined') {{
+    document.getElementById('content').innerHTML = marked.parse({json_raw});
+
+    // 將 marked 產出的 language-mermaid 轉為 mermaid 容器以供繪製
+    document.querySelectorAll('pre code.language-mermaid').forEach(function(codeBlock) {{
+      var pre = codeBlock.parentNode;
+      var div = document.createElement('div');
+      div.className = 'mermaid';
+      div.textContent = codeBlock.textContent;
+      pre.parentNode.replaceChild(div, pre);
+    }});
+
+    if (typeof mermaid !== 'undefined') {{
+      var isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      mermaid.initialize({{
+        startOnLoad: false,
+        theme: isDark ? 'dark' : 'default',
+        securityLevel: 'loose'
+      }});
+      mermaid.run();
+    }}
+  }}
+</script>
+</body>
+</html>"""
+
+    html_path.write_text(html_content, encoding="utf-8")
+
+    try:
+        if os.name == "nt":
+            os.startfile(str(html_path))
+        else:
+            webbrowser.open(html_path.as_uri())
+        print(f"[md] 已輸出 Markdown 並以預設瀏覽器開啟 HTML 預覽: {html_path.name}")
+    except Exception as e:
+        print(f"[md] 開啟瀏覽器預覽失敗: {e}")
+end-code
+// ( text -- ) Render Markdown text string from TOS as styled HTML with Mermaid diagram support in default browser.
+last :: safe=True
+
+code md
+    raw = vm.input.rest().strip()
+    if raw:
+        text = raw
+    else:
+        text = ""
+        msgs = vm.host.get("ai_messages", [])
+        for m in reversed(msgs):
+            if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content"):
+                content = m.get("content")
+                if isinstance(content, str):
+                    text = content
+                    break
+                elif isinstance(content, list):
+                    parts = [p.get("text", "") for p in content if isinstance(p, dict)]
+                    text = "".join(parts)
+                    if text:
+                        break
+
+    if not text.strip():
+        print("[md] 沒有可渲染的內容（TIB 為空且尚無 AI 回應記錄）。")
+        return
+
+    vm.push(text)
+    yield from vm.call(vm.tick("(md)"))
+end-code
+// ( <text> -- ) Read remaining TIB text (or last AI response if TIB is empty) and render via (md).
+last :: safe=True
