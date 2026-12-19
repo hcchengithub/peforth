@@ -339,4 +339,18 @@ code help
 
 \ --- 8. Load Master peforth ---
 
+code bootstrap
+    import os
+    from pathlib import Path
+    import ai
+    runtime_dir = ai._user_runtime_config_dir()
+    if not ((runtime_dir / ".env").is_file() and (runtime_dir / "config.yaml").is_file() and (runtime_dir / "providers.yaml").is_file()):
+        source_dir = Path(os.environ.get("PEFORTH_PORTABLE_DIR") or vm.host.get("__file__dir__") or Path.cwd()).resolve()
+        ai.initialize_portable_runtime(source_dir, runtime_dir)
+    end-code
+    last :: safe=True
+    // ( -- ) Ensure required user-profile settings exist in the canonical runtime.
+    /// Fast check: verifies essential runtime files exist, copying templates from the source/portable bundle if missing.
+
+bootstrap
     include peforth.f

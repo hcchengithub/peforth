@@ -3729,6 +3729,51 @@ class TestStatefulModelSwitching(unittest.TestCase):
         self.assertIn("Model: Google | gemini-3.8-flash (Reasoning: Medium)", val)
 
 
+class TestPortableRuntimeBootstrap(unittest.TestCase):
+    def test_missing_files_copy_from_examples(self):
+        import ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "bundle"
+            runtime = root / "profile" / ".peforth"
+            source.mkdir()
+            for name, data in ((".env.example", "API_TOKEN=from-template\n"), ("config.yaml.example", "runtime:\n  config_dir: ~/.peforth\n"), ("providers.yaml.example", "default_profile: sample\n")):
+                (source / name).write_text(data, encoding="utf-8")
+            notices = []
+            result = ai.initialize_portable_runtime(source, runtime, notify=notices.append)
+            self.assertEqual([name for name, _, _ in result["copied"]], [".env", "config.yaml", "providers.yaml"])
+            self.assertEqual([(runtime / name).read_text(encoding="utf-8") for name in (".env", "config.yaml", "providers.yaml")], ["API_TOKEN=from-template\n", "runtime:\n  config_dir: ~/.peforth\n", "default_profile: sample\n"])
+            self.assertIn("absent from your user-profile runtime", notices[0])
+            self.assertIn(".env.example", notices[0])
+
+            second = ai.initialize_portable_runtime(source, runtime, notify=notices.append)
+            self.assertEqual(second["copied"], [])
+
+    def test_existing_runtime_files_are_never_overwritten(self):
+        import ai
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "bundle"
+            runtime = root / "profile" / ".peforth"
+            source.mkdir()
+            runtime.mkdir(parents=True)
+            for name in (".env", "config.yaml", "providers.yaml"):
+                (source / (name + ".example")).write_text("template", encoding="utf-8")
+                (runtime / name).write_text("user-owned", encoding="utf-8")
+            notices = []
+            result = ai.initialize_portable_runtime(source, runtime, notify=notices.append)
+            self.assertEqual(result["copied"], [])
+            self.assertEqual(notices, [])
+            self.assertTrue(all((runtime / name).read_text(encoding="utf-8") == "user-owned" for name in (".env", "config.yaml", "providers.yaml")))
+
+    def test_bootstrap_word_defined_in_vm(self):
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        self.assertIn("bootstrap", vm.words)
+        task = vm.dictate("bootstrap")
+        self.assertEqual(task.status, "done")
+
+
 class TestRequiredProvidersYaml(unittest.TestCase):
     def test_get_providers_yaml_path_does_not_fallback_to_example(self):
         import ai

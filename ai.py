@@ -856,6 +856,14 @@ def _default_app_config() -> dict:
     }
 
 
+def _user_runtime_config_dir() -> Path:
+    configured = os.environ.get("PEFORTH_CONFIG_DIR", "").strip()
+    if configured:
+        p = Path(_expand_env_vars(configured)).expanduser()
+        return p if p.is_absolute() else (Path.cwd() / p).resolve()
+    return _safe_home_dir() / ".peforth"
+
+
 def get_config_yaml_path(vm=None) -> Path | None:
     """Resolve config.yaml path. Explicit PEFORTH_CONFIG_DIR or ~/.peforth takes precedence over repo default."""
     candidates = []
@@ -1073,6 +1081,32 @@ def load_dotenv(env_path=None):
                     key = key.strip()
                     val = val.strip().strip('"').strip("'")
                     os.environ.setdefault(key, val)
+
+
+def initialize_portable_runtime(source_dir=None, runtime_dir=None, *, notify=print, sleep_fn=time.sleep):
+    """Copy missing user settings from the portable bundle and report initialization."""
+    runtime = Path(runtime_dir).expanduser() if runtime_dir is not None else _user_runtime_config_dir()
+    names = (".env", "config.yaml", "providers.yaml")
+    absent = [name for name in names if not (runtime / name).is_file()]
+    if not absent:
+        return {"runtime": runtime, "copied": [], "missing": []}
+    runtime.mkdir(parents=True, exist_ok=True)
+    source = Path(source_dir).resolve() if source_dir is not None else Path(os.environ.get("PEFORTH_PORTABLE_DIR") or Path.cwd()).resolve()
+    copied, unresolved = [], []
+    for name in absent:
+        destination = runtime / name
+        template = next((candidate for candidate in (source / name, source / (name + ".example")) if candidate.is_file()), None)
+        if template is None:
+            unresolved.append(name)
+        else:
+            shutil.copy2(template, destination)
+            copied.append((name, template, destination))
+    lines = ["[peforth setup] Required files were absent from your user-profile runtime.", f"Runtime: {runtime}"]
+    lines.extend(f"  Created {dest.name} from {src.name} (source: {src.parent})" for name, src, dest in copied)
+    lines.extend(f"  Could not create {name}: neither {name} nor {name}.example exists in {source}" for name in unresolved)
+    lines.append("Existing runtime files were left unchanged.\n")
+    notify("\n".join(lines))
+    return {"runtime": runtime, "copied": copied, "missing": unresolved}
 
 
 class ProvidersConfigError(RuntimeError):
