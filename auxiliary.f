@@ -238,6 +238,65 @@ code (play-notes)
     // ( -- ) Play the complete gentle Nokia Tune (13 notes) asynchronously.
     last :: safe=True
 
+code remind
+    import base64
+    import os
+    import shutil
+    import subprocess
+
+    message = vm.input.rest().strip()
+    seconds = vm.pop()
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise TypeError("remind expects seconds on the data stack")
+    seconds = max(0, int(seconds))
+
+    try:
+        powershell = (
+            shutil.which("powershell.exe")
+            or shutil.which("powershell")
+            or shutil.which("pwsh.exe")
+            or shutil.which("pwsh")
+        )
+        if powershell and message:
+            message_b64 = base64.b64encode(message.encode("utf-8")).decode("ascii")
+            sound_script = (
+                "$notes=@(@(659,120),@(587,120),@(370,240),@(415,240),@(554,120),@(494,120),@(294,240),@(330,240),@(494,120),@(440,120),@(277,240),@(330,240),@(440,880)); "
+                "foreach($n in $notes){[Console]::Beep([int]$n[0],[int]$n[1]); Start-Sleep -Milliseconds 25}"
+            )
+            sound_encoded = base64.b64encode(sound_script.encode("utf-16le")).decode("ascii")
+            ps_script = (
+                f"Start-Sleep -Seconds {seconds}; "
+                "$exe=(Get-Process -Id $PID).Path; "
+                f"$sound='{sound_encoded}'; "
+                "Start-Process -FilePath $exe -ArgumentList @('-NoLogo','-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand',$sound) -WindowStyle Hidden; "
+                f"$m=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{message_b64}')); "
+                "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ReminderNative { [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type); }'; "
+                "[void][ReminderNative]::MessageBoxW([IntPtr]::Zero, $m, '提醒', [uint32](0x00040000 -bor 0x00010000 -bor 0x00000040))"
+            )
+            encoded_command = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+            kwargs = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "close_fds": True,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = 0x08000000 # CREATE_NO_WINDOW
+            else:
+                kwargs["start_new_session"] = True
+            subprocess.Popen(
+                [powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-EncodedCommand", encoded_command],
+                **kwargs,
+            )
+    except Exception:
+        pass
+    end-code
+    // ( seconds <message> -- ) Fire-and-forget timer that rings Nokia Tune and pops up a topmost MessageBox.
+    /// Non-blocking countdown timer. Launches a detached background PowerShell process
+    /// that sleeps for the specified seconds, then concurrently triggers a Win32 TopMost
+    /// MessageBox and plays the complete Nokia Tune.
+    last :: safe=True
+
 \ --- 3. Diagnostics & System Tools ---
 
 code run-monitor

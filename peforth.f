@@ -17,12 +17,17 @@ def _load_user_profile():
     home = Path.home()
     candidates = []
 
-    # 1. OneDrive-based Documents/.peforth (Windows multi-machine sync)
-    for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+    # 1. Prioritize personal OneDrive (OneDriveConsumer or ~/OneDrive)
+    od_consumer = os.environ.get("OneDriveConsumer")
+    if od_consumer:
+        candidates.append(Path(od_consumer) / "Documents" / ".peforth" / "user.f")
+    candidates.append(home / "OneDrive" / "Documents" / ".peforth" / "user.f")
+
+    # 1b. Commercial/other OneDrive
+    for env_key in ("OneDriveCommercial", "OneDrive"):
         od = os.environ.get(env_key)
         if od:
             candidates.append(Path(od) / "Documents" / ".peforth" / "user.f")
-    candidates.append(home / "OneDrive" / "Documents" / ".peforth" / "user.f")
 
     # 2. Standard user Documents/.peforth (Windows, macOS, Linux XDG)
     candidates.append(home / "Documents" / ".peforth" / "user.f")

@@ -1190,6 +1190,45 @@ code ai-merge
     // ( <path.sqlite3|dir> [--dry-run] -- ) Merge external peforth diagnostics DB(s) into the local DB (rejects cross-project DBs).
     last :: safe=False
 
+
+code (ai-backup)
+    dest = vm.pop()
+    if dest is not None and not isinstance(dest, str):
+        from pathlib import Path
+        if not isinstance(dest, Path):
+            raise TypeError("(ai-backup) expects a string path or None on TOS.")
+    import ai
+    results = ai.backup_databases(dest, vm=vm, project_name="peforth")
+    for r in results:
+        print(f"Backup verified: {r['destination']} ({r['size']:,} bytes)")
+    end-code
+    // ( dest-dir|None -- ) Safely back up SQLite databases using online backup API with integrity checks.
+    /// Uses sqlite3.Connection.backup() to create snapshot copies of active SQLite databases
+    /// (sessions.sqlite3, ai-diagnostics.sqlite3). Runs PRAGMA integrity_check on backups and
+    /// refuses to overwrite existing files. If TOS is None or empty string, resolves default
+    /// backup directory via user.f discovery priority (OneDrive Documents -> Documents -> backups).
+    last :: safe=True
+
+code ai-backup
+    import shlex
+    raw = (vm.input.rest() if hasattr(vm.input, 'rest') else vm.input.read() or "").strip()
+    dest = None
+    if raw:
+        args = shlex.split(raw, posix=False)
+        args = [a.strip('"') for a in args]
+        if len(args) != 1:
+            raise RuntimeError("Usage: ai-backup [destination-directory]")
+        dest = args[0]
+    vm.push(dest)
+    yield from vm.call(vm.tick("(ai-backup)"))
+    end-code
+    // ( [destination-directory] -- ) Command-line wrapper for (ai-backup). Refuses to overwrite.
+    /// Parses destination directory from TIB. When omitted, resolves default backup directory
+    /// via user.f discovery priority (OneDrive Documents -> Documents -> backups).
+    /// Example: ai-backup
+    /// Example: ai-backup D:\Backups
+    last :: safe=True
+
 \ (model) is the stack-level model word; model: is the user-facing timed facade.
 : (define-model-core) ( profile-key <core-name> -- )
     create ,

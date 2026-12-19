@@ -6224,3 +6224,113 @@ def merge_local_diagnostic_db(vm, options) -> dict:
         expected_project=DB_PROJECT_ID,
         dry_run=dry_run,
     )
+
+
+def resolve_default_backup_dir(project_name: str = "peforth", vm=None) -> Path:
+    """Resolve the default backup directory using the user.f discovery priority (Personal OneDrive first)."""
+    home = Path.home()
+    candidates: list[Path] = []
+
+    # 1. Prioritize personal OneDrive (OneDriveConsumer or ~/OneDrive)
+    od_consumer = os.environ.get("OneDriveConsumer")
+    if od_consumer:
+        candidates.append(Path(od_consumer) / "Documents" / f".{project_name}")
+    candidates.append(home / "OneDrive" / "Documents" / f".{project_name}")
+
+    # 2. Commercial/other OneDrive (OneDriveCommercial, OneDrive)
+    for env_key in ("OneDriveCommercial", "OneDrive"):
+        od = os.environ.get(env_key)
+        if od:
+            candidates.append(Path(od) / "Documents" / f".{project_name}")
+
+    # 2. Standard user Documents/.<project_name> (Windows, macOS, Linux XDG)
+    candidates.append(home / "Documents" / f".{project_name}")
+
+    # 3. Standard user runtime directory backups (~/.<project_name>/backups)
+    try:
+        runtime_dir = Path(_runtime_config_path(vm))
+        candidates.append(runtime_dir / "backups")
+    except Exception:
+        candidates.append(home / f".{project_name}" / "backups")
+
+    for cand in candidates:
+        if cand.exists() or cand.parent.exists():
+            return cand
+    return candidates[0]
+
+
+def backup_databases(dest_dir: str | Path | None = None, *, vm=None, project_name: str = "peforth") -> list[dict]:
+    """Safely back up active SQLite databases using SQLite online backup API.
+
+    Refuses to overwrite existing files, refuses to back up onto source databases,
+    and runs PRAGMA integrity_check on the target databases before succeeding.
+    """
+    import sqlite3
+    from contextlib import closing
+
+    if dest_dir and str(dest_dir).strip():
+        outdir = Path(dest_dir).expanduser().resolve()
+    else:
+        outdir = resolve_default_backup_dir(project_name, vm).resolve()
+
+    sources: list[Path] = []
+    # Session mirror DB (if applicable)
+    try:
+        if "_session_db_path" in globals():
+            s_cand = Path(_session_db_path())
+            if s_cand.is_file():
+                sources.append(s_cand)
+    except Exception:
+        pass
+
+    # Diagnostics DB
+    try:
+        if "_diagnostic_db_path" in globals():
+            d_cand = Path(_diagnostic_db_path(vm))
+            if d_cand.is_file():
+                sources.append(d_cand)
+    except Exception:
+        pass
+
+    if not sources:
+        raise FileNotFoundError("No active SQLite database files found to back up.")
+
+    outdir.mkdir(parents=True, exist_ok=True)
+    if not outdir.is_dir():
+        raise NotADirectoryError(f"Destination is not a directory: {outdir}")
+
+    destinations = [outdir / src.name for src in sources]
+    for src, dst in zip(sources, destinations):
+        if src.resolve() == dst.resolve():
+            raise RuntimeError(f"Refusing to back up a database onto itself: {src}")
+
+    existing = [str(dst) for dst in destinations if dst.exists()]
+    if existing:
+        raise FileExistsError("Refusing to overwrite existing backup(s): " + ", ".join(existing))
+
+    reserved: list[Path] = []
+    results: list[dict] = []
+    try:
+        for dst in destinations:
+            fd = os.open(str(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            reserved.append(dst)
+
+        for src, dst in zip(sources, destinations):
+            uri = src.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=60)) as source_db:
+                with closing(sqlite3.connect(str(dst), timeout=60)) as target_db:
+                    source_db.backup(target_db)
+                    check = target_db.execute("PRAGMA integrity_check").fetchone()[0]
+                    if check != "ok":
+                        raise RuntimeError(f"Integrity check failed for {src.name}: {check}")
+            results.append({"source": str(src), "destination": str(dst), "size": dst.stat().st_size})
+        return results
+    except Exception:
+        for dst in reserved:
+            for candidate in (dst, Path(str(dst) + "-wal"), Path(str(dst) + "-shm")):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        raise
