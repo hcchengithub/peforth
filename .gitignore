@@ -13,3 +13,4 @@ dist/
 *.log
 docs/development/peforth-devlog.txt
 user.f
+uv.lock
