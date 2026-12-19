@@ -25,4 +25,3 @@ logging:
   max_output_bytes: 65536       # 64 KiB; single event cap stored in ai-diagnostics.sqlite3 (0 = unlimited)
 
 security:
-  attention_check_rate: 0.15  # 0.0 - 1.0; occasional humorous decoy approval (0 = disabled)

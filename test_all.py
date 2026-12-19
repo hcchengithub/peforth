@@ -1726,10 +1726,6 @@ class TestSecurityTaskApproval(unittest.TestCase):
     """Verifies that the task security guard halts on non-safe words and resumes on trust-task."""
 
     def setUp(self):
-        import ai
-        p = patch.object(ai, "_maybe_run_attention_check", return_value=False)
-        p.start()
-        self.addCleanup(p.stop)
         self.vm = VM({"headless": True, "__file__dir__": str(HERE)})
         self.vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
 
@@ -5079,7 +5075,7 @@ class TestLocalSessionRecall(unittest.TestCase):
                     logger.close()
                     vm.host.pop("diagnostic_log", None)
 
-    def test_attention_check_language_and_behavior(self):
+    def test_user_language_detection(self):
         import ai
 
         self.assertEqual(ai._detect_user_lang("幫我看一下這個 log"), "zh")

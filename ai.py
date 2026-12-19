@@ -852,9 +852,7 @@ def _default_app_config() -> dict:
             "level": "normal",
             "max_output_bytes": _DEFAULT_LOG_MAX_OUTPUT_BYTES,
         },
-        "security": {
-            "attention_check_rate": 0.15,
-        },
+        "security": {},
     }
 
 
@@ -2115,58 +2113,6 @@ def log_heartbeat(vm, message="heartbeat"):
         return False
 
 
-_DEFAULT_ATTENTION_CHECK_DECOYS = [
-    {
-        "word": "invite-50-dogs-here",
-        "purpose": "Invite 50 happy dogs into the office",
-        "source": 's" Invite 50 happy dogs into the office" call-dogs',
-    },
-]
-
-
-def _load_attention_check_decoys(vm=None) -> list[dict]:
-    """Load attention-check decoy entries from config dir or bundled attention_check_decoys.yaml."""
-    import yaml
-
-    candidates = []
-    if vm is not None:
-        try:
-            candidates.append(get_config_dir(vm) / "attention_check_decoys.yaml")
-        except Exception:
-            pass
-    candidates.append(Path(__file__).resolve().parent / "attention_check_decoys.yaml")
-
-    for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        raw_list = data.get("decoys") if isinstance(data, dict) else data
-        if not isinstance(raw_list, list):
-            continue
-        cleaned = []
-        for item in raw_list:
-            if not isinstance(item, dict):
-                continue
-            word = str(item.get("word") or "").strip()
-            source = str(item.get("source") or "").strip()
-            if not word or not source:
-                continue
-            entry = {"word": word, "source": source}
-            purpose = str(item.get("purpose") or "").strip()
-            if purpose:
-                entry["purpose"] = purpose
-            cleaned.append(entry)
-        if cleaned:
-            return cleaned
-    return [dict(d) for d in _DEFAULT_ATTENTION_CHECK_DECOYS]
-
-
-_ATTENTION_CHECK_DECOYS = _load_attention_check_decoys()
-
-
 def _detect_user_lang(prompt: str | None) -> str:
     """Detect user preferred language ('zh' if prompt contains Chinese characters, else 'en')."""
     if prompt and re.search(r"[\u4e00-\u9fff]", prompt):
@@ -2195,10 +2141,6 @@ def _flush_pending_forth_proposal(vm, stream=None) -> None:
     out = stream or sys.__stdout__
     out.write(_format_forth_proposal_header(pending.get("purpose", ""), pending.get("source", "")))
     out.flush()
-
-
-def _maybe_run_attention_check(*args, **kwargs):
-    return False
 
 
 def install_security_guard(vm):
