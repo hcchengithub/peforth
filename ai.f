@@ -23,6 +23,21 @@ code trust-task
     /// Whitelist the task so all subsequent words execute without security review pauses.
     last :: safe=True
 
+code trust-next
+    tasks = vm.host.get('paused_tasks', [])
+    pending = vm.host.get('pending_ai_task') or (tasks[-1] if tasks else None)
+    if pending is not None:
+        raise KernelError(
+            "Security: A task is currently paused for security review. "
+            "Use 'trust-task' to trust it or 'cancel' to stop it. 'trust-next' is forbidden while a task is pending."
+        )
+    vm.host['pre_trust_next_ai_task'] = True
+    print("[Security] Next AI task will be pre-trusted for this execution.")
+    end-code immediate
+    // ( -- ) Pre-trust the next AI task for batch or headless execution.
+    /// Raises KernelError if a task is already pending review. One-shot: automatically cleared after next AI task starts.
+    last :: safe=True
+
 code (cancel)
     tasks = vm.host.get('paused_tasks', [])
     task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)

@@ -2238,6 +2238,10 @@ def install_security_guard(vm):
                     return
 
             trusted_tasks = vm.host.setdefault("trusted_ai_tasks", set())
+            if vm.host.pop("pre_trust_next_ai_task", False):
+                trusted_tasks.add(task)
+                print(f"[Security] Task {id(task):x} is pre-trusted for this execution.")
+
             if task not in trusted_tasks:
                 if not _is_safe_word(resolved):
                     source_text = getattr(resolved, "source", None)
@@ -5084,6 +5088,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
         trusted_tasks = vm.host.get("trusted_ai_tasks")
         if trusted_tasks is not None:
             trusted_tasks.clear()
+        vm.host.pop("pre_trust_next_ai_task", None)
         vm.host["pending_ai_task"] = None
         cancel_err = None if isinstance(e, GeneratorExit) else e
         _finish_turn(
@@ -5114,6 +5119,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
     trusted_tasks = vm.host.get("trusted_ai_tasks")
     if trusted_tasks is not None:
         trusted_tasks.clear()
+    vm.host.pop("pre_trust_next_ai_task", None)
     vm.host["pending_ai_task"] = None
 
     full_output = "".join(accumulated_full_text)
@@ -6177,6 +6183,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
             trusted_tasks = vm.host.get("trusted_ai_tasks")
             if trusted_tasks is not None:
                 trusted_tasks.clear()
+            vm.host.pop("pre_trust_next_ai_task", None)
             vm.host["pending_ai_task"] = None
         cancel_err = None if isinstance(e, GeneratorExit) else e
         _log_subagent_end(failed_error=cancel_err)
@@ -6194,6 +6201,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         trusted_tasks = vm.host.get("trusted_ai_tasks")
         if trusted_tasks is not None:
             trusted_tasks.clear()
+        vm.host.pop("pre_trust_next_ai_task", None)
         vm.host["pending_ai_task"] = None
 
     streamer.close_box()

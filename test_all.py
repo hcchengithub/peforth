@@ -2081,6 +2081,50 @@ class TestSecurityTaskApproval(unittest.TestCase):
                 finally:
                     logger.close()
 
+    def test_trust_next_pre_trusts_upcoming_task(self):
+        from projectk import Task
+
+        self.vm.define("risky_action_next", lambda v: v.push("risky_executed"), properties={"safe": False})
+        # 1. Calling trust-next sets pre_trust_next_ai_task flag
+        self.vm.dictate("trust-next")
+        self.assertTrue(self.vm.host.get("pre_trust_next_ai_task"))
+
+        # 2. Upcoming unsafe task executes without pausing
+        task = Task(self.vm, self.vm.evaluate("risky_action_next"))
+        self.vm.host["in_ai_task"] = task
+        task.resume()
+        self.assertEqual(task.status, "done")
+        self.assertIn("risky_executed", self.vm.dstack)
+        self.assertFalse(self.vm.host.get("pre_trust_next_ai_task"))
+
+        # 3. One-shot guarantee: next task without trust-next pauses as normal
+        task2 = Task(self.vm, self.vm.evaluate("risky_action_next"))
+        self.vm.host["in_ai_task"] = task2
+        task2.resume()
+        self.assertEqual(task2.status, "paused")
+
+    def test_trust_next_forbidden_when_task_paused(self):
+        from projectk import Task
+        from projectk import KernelError
+
+        self.vm.define("risky_action_pause", lambda v: v.push("paused_op"), properties={"safe": False})
+        task = Task(self.vm, self.vm.evaluate("risky_action_pause"))
+        self.vm.host["in_ai_task"] = task
+        task.resume()
+        self.assertEqual(task.status, "paused")
+
+        # trust-next must be forbidden when a task is currently paused
+        with self.assertRaises(KernelError) as ctx:
+            self.vm.dictate("trust-next")
+        self.assertIn("currently paused", str(ctx.exception))
+        self.assertFalse(self.vm.host.get("pre_trust_next_ai_task"))
+
+        # Resuming with trust-task continues normally
+        self.vm.dictate("trust-task")
+        task.resume()
+        self.assertEqual(task.status, "done")
+        self.assertIn("paused_op", self.vm.dstack)
+
 class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
     """Verifies SQLite diagnostic logging, monitoring renderer, and watchdog supervision."""
 

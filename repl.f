@@ -213,6 +213,8 @@ code repl
     try:
         while True:
             is_continuing = bool(code_buffer) or vm.compiling
+            if not is_continuing:
+                vm.host.pop("pre_trust_next_ai_task", None)
             mode = vm.host.get("repl_mode", "chat")
             if is_continuing:
                 prompt_str = "... "
