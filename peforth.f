@@ -54,7 +54,7 @@ def _load_user_profile():
         seen.add(resolved)
         if candidate.is_file():
             vm.host["user_profile_file"] = str(candidate)
-            vm.dictate(candidate.read_text(encoding="utf-8"))
+            vm.dictate(f'include "{candidate.as_posix()}"')
             break
 
 _load_user_profile()

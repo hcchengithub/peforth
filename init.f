@@ -205,16 +205,44 @@ code (bye)
 \ --- 5. File Loading ---
 
 code include
-    filename = vm.input.read()
     import os
+    rem = vm.input.remaining
+    lstripped = rem.lstrip()
+    if lstripped.startswith('"') or lstripped.startswith("'"):
+        delim = lstripped[0]
+        end_idx = lstripped.find(delim, 1)
+        if end_idx != -1:
+            filename = lstripped[1:end_idx]
+            vm.input.consume(len(rem) - len(lstripped) + end_idx + 1)
+        else:
+            filename = vm.input.read()
+    else:
+        filename = vm.input.read()
+
     if not os.path.isabs(filename):
         here = vm.host.get("__file__dir__", ".")
         candidate = os.path.join(here, filename)
         if os.path.exists(candidate):
             filename = candidate
+    filename = os.path.abspath(filename)
+
+    here_dir = os.path.normcase(os.path.abspath(vm.host.get("__file__dir__", ".")))
+    norm_fn = os.path.normcase(filename)
+    try:
+        if os.path.commonpath([norm_fn, here_dir]) == here_dir:
+            file_tag = os.path.basename(filename)
+        else:
+            file_tag = filename.replace("\\", "/")
+    except ValueError:
+        file_tag = filename.replace("\\", "/")
+
+    known_before = set(vm.words.values())
     with open(filename, "r", encoding="utf-8") as f:
         content = f.read()
     yield from vm.evaluate(content)
+    for w in vm.words.values():
+        if w not in known_before and "file" not in getattr(w, "properties", {}):
+            w.properties["file"] = file_tag
     end-code
     // ( <filename> -- ) Load and evaluate a Forth file.
     /// Read file content and evaluate it in current task.
@@ -351,6 +379,13 @@ code bootstrap
     last :: safe=True
     // ( -- ) Ensure required user-profile settings exist in the canonical runtime.
     /// Fast check: verifies essential runtime files exist, copying templates from the source/portable bundle if missing.
+
+code (tag-init-words)
+    for w in vm.words.values():
+        if "file" not in getattr(w, "properties", {}):
+            w.properties["file"] = "init.f"
+    end-code
+(tag-init-words)
 
 bootstrap
     include peforth.f
