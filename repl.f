@@ -25,6 +25,35 @@ try:
     vm.host["ForthWordCompleter"] = ForthWordCompleter
 except ImportError:
     vm.host["ForthWordCompleter"] = None
+
+def _print_exit_session_id(vm_ref, stream=None):
+    import sys
+    if stream is None:
+        stream = sys.stderr
+    last_sid = vm_ref.host.get('ai_last_turn_session_id')
+    if not last_sid or last_sid.startswith('subagent_'):
+        last_sid = vm_ref.host.get('ai_local_session_id')
+
+    if last_sid:
+        if last_sid.startswith('aside_'):
+            aside_from = vm_ref.host.get('ai_last_aside_from')
+            if aside_from:
+                print(f'ASIDE_FROM={aside_from}', file=stream)
+            print(f'ASIDE_ID={last_sid}', file=stream)
+        elif last_sid.startswith('fork_'):
+            fork_from = vm_ref.host.get('ai_last_fork_from')
+            if fork_from:
+                print(f'FORK_FROM={fork_from}', file=stream)
+            print(f'FORK_ID={last_sid}', file=stream)
+        elif not last_sid.startswith('subagent_'):
+            print(f'SESSION_ID={last_sid}', file=stream)
+    elif vm_ref.host.get('ai_last_fork_created'):
+        fork_from = vm_ref.host.get('ai_last_fork_from')
+        if fork_from:
+            print(f'FORK_FROM={fork_from}', file=stream)
+        print(f'FORK_ID={vm_ref.host["ai_last_fork_created"]}', file=stream)
+
+vm.host['print_exit_session_id'] = _print_exit_session_id
 </py>
 
 code repl
@@ -315,6 +344,9 @@ code repl
         for t in list(paused_tasks):
             if t.status in ("ready", "paused"):
                 t.cancel()
+        _print_exit = vm.host.get("print_exit_session_id")
+        if callable(_print_exit):
+            _print_exit(vm)
     end-code
     // ( -- ) Start interactive peforth REPL loop.
     /// Run interactive prompt loop in chat mode (chat>) or Forth mode (>) until bye or EOF.
@@ -488,25 +520,10 @@ belong to that Forth input.""", file=file)
 
     if source is not None:
         yield from _run_cli_source(source)
-        last_sid = vm.host.get("ai_last_turn_session_id")
-        if last_sid:
-            if last_sid.startswith("aside_"):
-                aside_from = vm.host.get("ai_last_aside_from")
-                if aside_from:
-                    print(f"ASIDE_FROM={aside_from}", file=sys.stderr)
-                print(f"ASIDE_ID={last_sid}", file=sys.stderr)
-            elif last_sid.startswith("fork_"):
-                fork_from = vm.host.get("ai_last_fork_from")
-                if fork_from:
-                    print(f"FORK_FROM={fork_from}", file=sys.stderr)
-                print(f"FORK_ID={last_sid}", file=sys.stderr)
-            elif not last_sid.startswith("subagent_"):
-                print(f"SESSION_ID={last_sid}", file=sys.stderr)
-        elif vm.host.get("ai_last_fork_created"):
-            fork_from = vm.host.get("ai_last_fork_from")
-            if fork_from:
-                print(f"FORK_FROM={fork_from}", file=sys.stderr)
-            print(f"FORK_ID={vm.host['ai_last_fork_created']}", file=sys.stderr)
+        if not interactive or vm.host.get("exit_requested"):
+            _print_exit = vm.host.get("print_exit_session_id")
+            if callable(_print_exit):
+                _print_exit(vm)
         if interactive and not entered_repl and not vm.host.get("exit_requested"):
             yield from vm.call(vm.tick("repl"))
         return
