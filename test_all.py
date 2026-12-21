@@ -1970,6 +1970,117 @@ class TestSecurityTaskApproval(unittest.TestCase):
             self.assertEqual(self.vm.host["trusted_ai_tasks"], set())
             self.assertIsNone(self.vm.host["pending_ai_task"])
 
+    def test_security_pause_restores_stdout_and_cancel_closes_turn(self):
+        import ai
+        import contextlib
+        from projectk import Task
+
+        self.vm.define(
+            "risky_pause_word",
+            lambda v: print("ran_risky_output"),
+            properties={"safe": False},
+        )
+
+        class ToolCallStream:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def __iter__(self):
+                payload = {
+                    "choices": [{
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_pause_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "peforth_run_forth",
+                                    "arguments": json.dumps({
+                                        "purpose": "test pause",
+                                        "source": "risky_pause_word",
+                                    }),
+                                },
+                            }]
+                        },
+                        "finish_reason": "tool_calls",
+                    }]
+                }
+                yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+                yield b"data: [DONE]\n\n"
+            def close(self):
+                pass
+
+        class FinalStream:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def __iter__(self):
+                yield b'data: {"choices": [{"delta": {"content": "all done"}, "finish_reason": "stop"}]}\n\n'
+                yield b"data: [DONE]\n\n"
+            def close(self):
+                pass
+
+        cfg = {"logging": {"level": "normal", "max_output_bytes": 262144}, "runtime": {}, "shells": {}, "integrations": {}}
+
+        # Part 1: sys.stdout is restored while paused so REPL output does not leak into TeeOutput
+        streams = iter([ToolCallStream(), FinalStream()])
+        captured_outer = io.StringIO()
+        with patch.object(ai, "load_app_config", return_value=cfg), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             patch.object(ai, "_http_chat_stream", side_effect=lambda *a, **kw: next(streams)), \
+             contextlib.redirect_stdout(captured_outer):
+            task = Task(self.vm, ai.ai_turn(self.vm, "run risky", True))
+            task.resume()
+            self.assertEqual(task.status, "paused")
+            self.assertNotIsInstance(sys.stdout, ai.TeeOutput)
+            print("paused_repl_noise")
+            self.vm.host.setdefault("trusted_ai_tasks", set()).add(task)
+            task.resume()
+            self.assertEqual(task.status, "done")
+
+        tool_msgs = [m for m in self.vm.host.get("ai_messages", []) if m.get("role") == "tool"]
+        self.assertTrue(tool_msgs)
+        last_tool_payload = json.loads(tool_msgs[-1]["content"])
+        self.assertIn("ran_risky_output", last_tool_payload.get("stdout", ""))
+        self.assertNotIn("paused_repl_noise", last_tool_payload.get("stdout", ""))
+
+        # Part 2: Cancelling a paused AI task closes the diagnostic turn cleanly with no closed-file error
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = Path(tmpdir) / "diag_cancel_pause.sqlite3"
+            vm2 = VM({"headless": True, "__file__dir__": str(HERE)})
+            vm2.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+            vm2.define("risky_pause_word", lambda v: print("should_not_run"), properties={"safe": False})
+            with patch.object(ai, "load_app_config", return_value=cfg), \
+                 patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+                 patch.object(ai, "_http_chat_stream", return_value=ToolCallStream()):
+                logger = ai.init_diagnostics(vm2, database_path=db_path, force=True)
+                self.assertIsNotNone(logger)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        task2 = Task(vm2, ai.ai_turn(vm2, "cancel while paused", True))
+                        task2.resume()
+                        self.assertEqual(task2.status, "paused")
+                        task2.cancel()
+                        self.assertEqual(task2.status, "aborted")
+                    self.assertIsNone(vm2.host.get("pending_ai_task"))
+                    self.assertEqual(vm2.host.get("trusted_ai_tasks"), set())
+                    self.assertIsNone(vm2.host.get("ai_current_turn_id"))
+                    conn = sqlite3.connect(str(db_path))
+                    try:
+                        conn.row_factory = sqlite3.Row
+                        row = conn.execute("SELECT status, ended_at FROM turns").fetchone()
+                        self.assertIsNotNone(row)
+                        self.assertEqual(row["status"], "cancelled")
+                        self.assertIsNotNone(row["ended_at"])
+                    finally:
+                        conn.close()
+                finally:
+                    logger.close()
+
 class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
     """Verifies SQLite diagnostic logging, monitoring renderer, and watchdog supervision."""
 
@@ -2319,6 +2430,51 @@ class TestCLISmoke(unittest.TestCase):
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode, 2)
         self.assertIn("Unknown option", proc.stderr)
+
+    def test_cli_execute_pause_non_interactive_exits_cleanly(self):
+        cmd = [sys.executable, str(HERE / "main.py"), "-e", "pause"]
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("non-interactive -e mode", proc.stderr)
+        self.assertNotIn("I/O operation on closed file", proc.stderr)
+        self.assertNotIn("Exception ignored", proc.stderr)
+
+    def test_cli_execute_pause_interactive_tty_resumes_and_auto_exits(self):
+        import contextlib
+
+        class FakeTTY(io.StringIO):
+            def isatty(self):
+                return True
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        vm.host["headless"] = False
+        vm.host["argv"] = ["-e", "10", "pause", "20", "+", ".", "cr"]
+
+        fake_in = FakeTTY("/resume\n")
+        out = io.StringIO()
+        err = io.StringIO()
+        with patch.object(sys, "stdin", fake_in), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             contextlib.redirect_stdout(out), \
+             contextlib.redirect_stderr(err):
+            vm.dictate("?cli")
+
+        rendered = out.getvalue()
+        self.assertIn("30", rendered)
+        self.assertNotIn("p e f o r t h", rendered)
+        self.assertEqual(vm.host.get("paused_tasks"), [])
+        self.assertEqual(err.getvalue().strip(), "")
+
+        # Also verify /cancel exits cleanly on interactive TTY -e
+        vm.host["argv"] = ["-e", "pause"]
+        fake_in_cancel = FakeTTY("/cancel\n")
+        out2 = io.StringIO()
+        with patch.object(sys, "stdin", fake_in_cancel), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             contextlib.redirect_stdout(out2):
+            vm.dictate("?cli")
+        self.assertEqual(vm.host.get("paused_tasks"), [])
 
     def test_run_monitor_word_defined(self):
         vm = VM({"headless": True, "__file__dir__": str(HERE)})

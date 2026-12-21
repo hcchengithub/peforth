@@ -34,6 +34,8 @@ code repl
     import ai
 
     vm.host.pop("exit_requested", None)
+    suppress_greeting = bool(vm.host.pop("repl_suppress_greeting", False))
+    exit_when_unpaused = bool(vm.host.pop("repl_exit_when_unpaused", False))
     paused_tasks = vm.host.setdefault('paused_tasks', [])
     code_buffer = []
 
@@ -60,7 +62,8 @@ code repl
         vm.host.pop("ai_provider_config_error", None)
 
     # The greeting word is the single source for all greeting output.
-    vm.dictate("greeting")
+    if not suppress_greeting:
+        vm.dictate("greeting")
 
     # Try prompt_toolkit for modern CLI multiline & tab completion support if connected to an interactive TTY
     pt_session = None
@@ -296,6 +299,14 @@ code repl
                 code_buffer.clear()
                 if vm.compiling:
                     vm._discard()
+            if (
+                exit_when_unpaused
+                and not code_buffer
+                and not vm.compiling
+                and not paused_tasks
+                and not vm.host.get("pending_ai_task")
+            ):
+                break
     except KeyboardInterrupt:
         print()
     finally:
@@ -387,6 +398,80 @@ belong to that Forth input.""", file=file)
     vm.host.pop("ai_last_fork_from", None)
     vm.host.pop("ai_last_fork_created", None)
 
+    def _is_interactive_stdin():
+        if sys.stdin is None or not hasattr(sys.stdin, "isatty") or not sys.stdin.isatty():
+            return False
+        if os.name == "nt":
+            try:
+                fd = sys.stdin.fileno()
+            except Exception:
+                return True
+            try:
+                import ctypes
+                import msvcrt
+                handle = msvcrt.get_osfhandle(fd)
+                mode = ctypes.c_uint32()
+                return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+            except Exception:
+                return False
+        return True
+
+    def _cancel_paused_task(task):
+        paused_tasks = vm.host.get("paused_tasks")
+        if isinstance(paused_tasks, list) and task in paused_tasks:
+            paused_tasks.remove(task)
+        if vm.host.get("pending_ai_task") is task:
+            vm.host["pending_ai_task"] = None
+        trusted = vm.host.get("trusted_ai_tasks")
+        if trusted and task in trusted:
+            trusted.discard(task)
+        if task.status in ("ready", "paused"):
+            task.cancel()
+
+    entered_repl = False
+
+    def _run_cli_source(code_text, *, label=None):
+        nonlocal entered_repl
+        try:
+            import ai
+            monitor_ctx = ai.TaskInterruptMonitor(vm)
+        except Exception:
+            import contextlib
+            monitor_ctx = contextlib.nullcontext()
+        try:
+            with monitor_ctx:
+                task = vm.dictate(code_text)
+        except KeyboardInterrupt:
+            print("\n<interrupted>", file=sys.stderr)
+            sys.exit(130)
+        except Exception as err:
+            if label:
+                print(f"Error loading {label}: {err}", file=sys.stderr)
+            else:
+                print(f"Error: {err}", file=sys.stderr)
+            sys.exit(1)
+
+        if task.status == "paused":
+            paused_tasks = vm.host.setdefault("paused_tasks", [])
+            if task not in paused_tasks:
+                paused_tasks.append(task)
+            if _is_interactive_stdin():
+                if not vm.host.get("pending_ai_task"):
+                    print("Task paused. Type 'resume' to continue.")
+                vm.host["repl_suppress_greeting"] = True
+                vm.host["repl_exit_when_unpaused"] = not interactive
+                if interactive:
+                    entered_repl = True
+                yield from vm.call(vm.tick("repl"))
+            else:
+                _cancel_paused_task(task)
+                print(
+                    "Error: Task paused for interactive approval or review in non-interactive -e mode. "
+                    "Run in an interactive terminal to approve.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
     for path in load_files:
         if not os.path.isfile(path):
             print(f"Forth source file not found: {path}", file=sys.stderr)
@@ -394,17 +479,13 @@ belong to that Forth input.""", file=file)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 content = f.read()
-            yield from vm.evaluate(content)
         except Exception as err:
             print(f"Error loading {path}: {err}", file=sys.stderr)
             sys.exit(1)
+        yield from _run_cli_source(content, label=path)
 
     if source is not None:
-        try:
-            yield from vm.evaluate(source)
-        except Exception as err:
-            print(f"Error: {err}", file=sys.stderr)
-            sys.exit(1)
+        yield from _run_cli_source(source)
         last_sid = vm.host.get("ai_last_turn_session_id")
         if last_sid:
             if last_sid.startswith("aside_"):
@@ -424,11 +505,11 @@ belong to that Forth input.""", file=file)
             if fork_from:
                 print(f"FORK_FROM={fork_from}", file=sys.stderr)
             print(f"FORK_ID={vm.host['ai_last_fork_created']}", file=sys.stderr)
-        if interactive:
+        if interactive and not entered_repl and not vm.host.get("exit_requested"):
             yield from vm.call(vm.tick("repl"))
         return
 
-    if interactive or not load_files:
+    if (interactive or not load_files) and not entered_repl and not vm.host.get("exit_requested"):
         yield from vm.call(vm.tick("repl"))
     end-code
     // ( -- ) Dispatch command-line arguments or start interactive REPL.

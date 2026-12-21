@@ -2292,8 +2292,15 @@ def install_security_guard(vm):
                     )
                     sys.__stdout__.flush()
 
+                    saved_stdout = sys.stdout
+                    if isinstance(saved_stdout, TeeOutput):
+                        sys.stdout = saved_stdout.target
                     vm.host["pending_ai_task"] = task
-                    yield vm.pause()
+                    try:
+                        yield vm.pause()
+                    finally:
+                        if isinstance(saved_stdout, TeeOutput) and not saved_stdout.closed:
+                            sys.stdout = saved_stdout
                     _log_event(vm, "approval_received", turn_id=turn_id,
                                call_id=call_id, operation=name, payload={"decision": "resume"})
 
@@ -4985,9 +4992,14 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         _log_event(vm, "forth_execution_started", turn_id=turn_id,
                                    call_id=call_id, operation=fn_name,
                                    payload={"purpose": purpose, "source": source, "keep_stack": keep_stack})
+                        generator_exited = False
                         try:
                             sys.stdout = tee
                             yield from vm.evaluate(source)
+                        except GeneratorExit:
+                            generator_exited = True
+                            error_msg = error_msg or "Security: AI task cancelled."
+                            raise
                         except _AITaskCancelledError as e:
                             cancelled_exc = e
                             error_msg = str(e)
@@ -4999,7 +5011,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.__stdout__.flush()
                         finally:
                             sys.stdout = old_stdout
-                            if stream_response and error_msg is None:
+                            if (
+                                stream_response
+                                and error_msg is None
+                                and not generator_exited
+                                and not getattr(old_stdout, "closed", False)
+                            ):
                                 _flush_pending_forth_proposal(vm, stream=old_stdout)
                             vm.host.pop("ai_pending_forth_proposal", None)
                             vm.host["in_ai_task"] = prev_ai_task
@@ -5013,10 +5030,11 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                                 vm.host["ai_current_call_id"] = prev_call_id
                             post_dstack = [repr(x) for x in vm.dstack]
                             exec_elapsed_ms = int((time.monotonic() - t_exec_start) * 1000)
+                            tee_text = "" if tee.closed else tee.getvalue()
                             _log_event(vm, "forth_execution_finished", turn_id=turn_id,
                                        call_id=call_id, operation=fn_name,
                                        elapsed_ms=exec_elapsed_ms,
-                                       payload=_build_forth_exec_log_payload(vm, tee.getvalue(), error_msg))
+                                       payload=_build_forth_exec_log_payload(vm, tee_text, error_msg))
                             if not keep_stack:
                                 vm.dstack[:] = dstack_before
 
@@ -5058,17 +5076,21 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                 break
 
         _log_event(vm, "sse_stream_completed", turn_id=turn_id)
-    except KeyboardInterrupt as e:
-        streamer.close_box()
+    except (KeyboardInterrupt, GeneratorExit) as e:
+        try:
+            streamer.close_box()
+        except Exception:
+            pass
         trusted_tasks = vm.host.get("trusted_ai_tasks")
         if trusted_tasks is not None:
             trusted_tasks.clear()
         vm.host["pending_ai_task"] = None
+        cancel_err = None if isinstance(e, GeneratorExit) else e
         _finish_turn(
             vm, turn_id,
             output_text="".join(accumulated_full_text) if accumulated_full_text else None,
             output_status="partial" if accumulated_full_text else "empty",
-            status="cancelled", error=e,
+            status="cancelled", error=cancel_err,
         )
         vm.host["ai_current_turn_id"] = None
         raise
@@ -6055,9 +6077,14 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         _log_event(vm, "forth_execution_started", turn_id=turn_id,
                                    call_id=call_id, operation=fn_name,
                                    payload={"purpose": purpose, "source": source, "keep_stack": keep_stack})
+                        generator_exited = False
                         try:
                             sys.stdout = tee
                             yield from vm.evaluate(source)
+                        except GeneratorExit:
+                            generator_exited = True
+                            error_msg = error_msg or "Security: AI task cancelled."
+                            raise
                         except _AITaskCancelledError as e:
                             cancelled_exc = e
                             error_msg = str(e)
@@ -6069,7 +6096,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.__stdout__.flush()
                         finally:
                             sys.stdout = old_stdout
-                            if stream_response and error_msg is None:
+                            if (
+                                stream_response
+                                and error_msg is None
+                                and not generator_exited
+                                and not getattr(old_stdout, "closed", False)
+                            ):
                                 _flush_pending_forth_proposal(vm, stream=old_stdout)
                             vm.host.pop("ai_pending_forth_proposal", None)
                             vm.host["in_ai_task"] = prev_ai_task
@@ -6083,10 +6115,11 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                                 vm.host["ai_current_call_id"] = prev_call_id
                             post_dstack = [repr(x) for x in vm.dstack]
                             exec_elapsed_ms = int((time.monotonic() - t_exec_start) * 1000)
+                            tee_text = "" if tee.closed else tee.getvalue()
                             _log_event(vm, "forth_execution_finished", turn_id=turn_id,
                                        call_id=call_id, operation=fn_name,
                                        elapsed_ms=exec_elapsed_ms,
-                                       payload=_build_forth_exec_log_payload(vm, tee.getvalue(), error_msg))
+                                       payload=_build_forth_exec_log_payload(vm, tee_text, error_msg))
                             if not keep_stack:
                                 vm.dstack[:] = dstack_before
 
@@ -6133,21 +6166,25 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 # No tool calls; turn is complete
                 messages.append(assistant_msg)
                 break
-    except KeyboardInterrupt as e:
+    except (KeyboardInterrupt, GeneratorExit) as e:
         if assistant_content:
             accumulated_full_text.append(assistant_content)
-        streamer.close_box()
+        try:
+            streamer.close_box()
+        except Exception:
+            pass
         if not is_subagent:
             trusted_tasks = vm.host.get("trusted_ai_tasks")
             if trusted_tasks is not None:
                 trusted_tasks.clear()
             vm.host["pending_ai_task"] = None
-        _log_subagent_end(failed_error=e)
+        cancel_err = None if isinstance(e, GeneratorExit) else e
+        _log_subagent_end(failed_error=cancel_err)
         _finish_turn(
             vm, turn_id,
             output_text="\n".join(accumulated_full_text) if accumulated_full_text else None,
             output_status="partial" if accumulated_full_text else "empty",
-            status="cancelled", error=e,
+            status="cancelled", error=cancel_err,
         )
         _restore_turn_id()
         raise
