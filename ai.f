@@ -289,6 +289,46 @@ code (ai)
     /// If stream? is False, push the full reply string onto the data stack.
 last :: safe=True
 
+code snip
+    import ai
+    result = ai.snip_ai_context(vm)
+    roles = ", ".join(result["removed_roles"])
+    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}); diagnostics were not deleted.")
+    end-code
+    // ( -- ) Remove the last logical item from the current local Stateless conversation context.
+    /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
+    /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
+    /// A trailing user prompt is removed by itself. Refuses Stateful or mounted read-only contexts.
+    last :: safe=True
+
+code answer
+    import ai
+    import time
+    if vm.host.get("in_ai_task"):
+        raise KernelError("answer is a top-level conversation command and cannot run inside an AI tool task.")
+    if vm.host.get("ai_active_session_id"):
+        raise KernelError("answer: remote Stateful sessions are append-only here; create a local fork before re-answering.")
+    if vm.host.get("ai_mounted_session_source"):
+        raise KernelError("answer: this context is mounted read-only; create a local fork before re-answering.")
+    prompt_index, prompt = ai._last_unanswered_user_message(vm)
+    opts = vm.host.setdefault("ai_pending_turn_options", {})
+    opts["reuse_last_user_message"] = True
+    t0 = time.monotonic()
+    vm.push(prompt)
+    vm.push(True)
+    yield from vm.call(vm.tick("(ai)"))
+    elapsed = time.monotonic() - t0
+    answer_word = vm.tick("answer")
+    if elapsed > getattr(answer_word, "nokia2_after_seconds", 30):
+        yield from vm.call(vm.tick("nokia2"))
+    end-code
+    // ( -- ) Ask AI to answer the last unanswered user item already in local Stateless context.
+    /// Does not append an 'answer' or duplicate user message; a new assistant response and normal diagnostic turn are still recorded.
+    /// Requires the local history to end in a readable user item. Stateful and mounted read-only sessions must first be forked.
+    last :: safe=True
+
+
+
 : ai:
     "" word
     (ai-monotonic-time) >t

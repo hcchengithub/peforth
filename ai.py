@@ -3993,6 +3993,93 @@ def get_system_prompt(vm=None) -> str:
 
 
 
+
+def _last_unanswered_user_message(vm):
+    """Return (index, text) for the last user item if it is awaiting an answer."""
+    messages = vm.host.get("ai_messages")
+    if not isinstance(messages, list) or len(messages) < 2:
+        raise RuntimeError("answer: no unanswered user message in the current local conversation.")
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "user":
+        raise RuntimeError("answer: the latest conversation item is not an unanswered user message; snip the last answer first.")
+    content = last.get("content")
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in ("text", "input_text"):
+                value = part.get("text")
+                if isinstance(value, str) and value:
+                    parts.append(value)
+        text = "\n".join(parts)
+    else:
+        text = ""
+    if not text.strip():
+        raise RuntimeError("answer: the last user item has no readable text; cannot reuse it as the prompt.")
+    return len(messages) - 1, text
+
+
+def snip_ai_context(vm):
+    """Remove one logical tail item/answer group from local in-memory history only."""
+    if vm.host.get("ai_active_session_id"):
+        raise RuntimeError("snip: remote Stateful history cannot be edited locally; create a local fork before snipping.")
+    if vm.host.get("ai_mounted_session_source"):
+        raise RuntimeError("snip: the active context comes from a mounted read-only database; create a local fork before snipping.")
+    if vm.host.get("pending_ai_task"):
+        raise RuntimeError("snip: an AI task is pending; resume or cancel it before editing conversation context.")
+    messages = vm.host.get("ai_messages")
+    if not isinstance(messages, list) or len(messages) < 2:
+        raise RuntimeError("snip: no conversation item to remove.")
+    tail = messages[-1]
+    role = tail.get("role") if isinstance(tail, dict) else None
+    if role == "user":
+        start = len(messages) - 1
+    elif role in ("assistant", "tool"):
+        # Treat an assistant response and its complete tool-call exchange as one
+        # logical item. Never leave a dangling assistant tool_calls message.
+        start = len(messages) - 1
+        while start > 0:
+            previous = messages[start - 1]
+            previous_role = previous.get("role") if isinstance(previous, dict) else None
+            if previous_role not in ("assistant", "tool"):
+                break
+            start -= 1
+        if start == 0 or not isinstance(messages[start - 1], dict) or messages[start - 1].get("role") != "user":
+            raise RuntimeError("snip: the last assistant/tool group is not attached to a user message; refusing to corrupt context.")
+        # Validate the complete tail group before removing any part of it.
+        cursor = start
+        while cursor < len(messages):
+            item = messages[cursor]
+            if not isinstance(item, dict):
+                raise RuntimeError("snip: malformed item in the last assistant/tool group; refusing to corrupt context.")
+            if item.get("role") == "assistant" and item.get("tool_calls"):
+                expected_ids = {tc.get("id") for tc in item["tool_calls"] if isinstance(tc, dict) and tc.get("id")}
+                cursor += 1
+                tool_ids = set()
+                while cursor < len(messages) and isinstance(messages[cursor], dict) and messages[cursor].get("role") == "tool":
+                    tool_id = messages[cursor].get("tool_call_id")
+                    if tool_id:
+                        tool_ids.add(tool_id)
+                    cursor += 1
+                if expected_ids - tool_ids:
+                    raise RuntimeError("snip: the last assistant/tool group contains an incomplete tool exchange; refusing to remove it.")
+            else:
+                cursor += 1
+    else:
+        raise RuntimeError(f"snip: cannot remove a trailing item with role {role!r}.")
+
+    removed_roles = [m.get("role", "unknown") if isinstance(m, dict) else "unknown" for m in messages[start:]]
+    del messages[start:]
+    _log_event(vm, "ai_context_snipped", payload={
+        "removed_item_count": len(removed_roles),
+        "removed_roles": removed_roles,
+        "remaining_item_count": len(messages),
+        "storage": "in_memory_only",
+    })
+    return {"removed_item_count": len(removed_roles), "removed_roles": removed_roles, "remaining_item_count": len(messages)}
+
+
 def _sanitize_messages(messages):
     """Ensure every assistant message with tool_calls is properly closed by tool messages."""
     sanitized = []
@@ -5238,6 +5325,14 @@ def ai_turn(vm, prompt, stream_response):
         return
 
     pending_opts = vm.host.pop("ai_pending_turn_options", None) or {}
+    reuse_last_user_message = bool(pending_opts.pop("reuse_last_user_message", False))
+    if reuse_last_user_message:
+        if vm.host.get("ai_active_session_id"):
+            raise RuntimeError("answer: remote Stateful sessions are append-only here; create a local fork before re-answering.")
+        if vm.host.get("ai_mounted_session_source"):
+            raise RuntimeError("answer: this context is mounted read-only; create a local fork before re-answering.")
+        _answer_user_index, prompt = _last_unanswered_user_message(vm)
+        pending_opts["reuse_last_user_message"] = True
     allow_dstack = bool(pending_opts.pop("with_dstack", False))
     guard_task = vm._active[-1] if getattr(vm, "_active", None) else None
     if vm.dstack and not allow_dstack and guard_task is not None:
@@ -5614,8 +5709,13 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
             {"role": "system", "content": system_instructions}
         ])
         messages = _sanitize_messages(messages)
-        current_user_msg_index = len(messages)
-        messages.append({"role": "user", "content": user_content, "timestamp": turn_ts})
+        if opts.get("reuse_last_user_message"):
+            current_user_msg_index, _existing_prompt = _last_unanswered_user_message(vm)
+            if current_user_msg_index != len(messages) - 1:
+                raise RuntimeError("answer: conversation changed before the existing user message could be reused.")
+        else:
+            current_user_msg_index = len(messages)
+            messages.append({"role": "user", "content": user_content, "timestamp": turn_ts})
         vm.host["ai_messages"] = messages
 
     accumulated_full_text = []

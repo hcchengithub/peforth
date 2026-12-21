@@ -6137,6 +6137,113 @@ class TestOutlookFPPVocabulary(unittest.TestCase):
             self.vm.dictate("(outlook)")
 
 
+class TestSnipAndAnswerCommands(unittest.TestCase):
+    def setUp(self):
+        self.vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        self.vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+    def test_snip_removes_one_user_or_complete_assistant_tool_group_only(self):
+        import ai
+        user = {"role": "user", "content": "question"}
+        assistant_tool = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}]}
+        tool_result = {"role": "tool", "tool_call_id": "c1", "content": "ok"}
+        final_answer = {"role": "assistant", "content": "answer"}
+        self.vm.host["ai_messages"] = [{"role": "system", "content": "system"}, user.copy(), assistant_tool, tool_result, final_answer]
+        before_count = len(self.vm.host["ai_messages"])
+
+        result = ai.snip_ai_context(self.vm)
+        self.assertEqual(result["removed_roles"], ["assistant", "tool", "assistant"])
+        self.assertEqual(self.vm.host["ai_messages"], [{"role": "system", "content": "system"}, user])
+
+        result = ai.snip_ai_context(self.vm)
+        self.assertEqual(result["removed_roles"], ["user"])
+        self.assertEqual(len(self.vm.host["ai_messages"]), 1)
+        self.assertEqual(before_count, 5)
+
+    def test_snip_forth_word_is_one_item_and_preserves_diagnostic_records(self):
+        self.vm.host["ai_messages"] = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "answer"},
+        ]
+        original_messages = list(self.vm.host["ai_messages"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.vm.dictate("snip 42")
+        self.assertEqual(self.vm.pop(), 42)
+        self.assertEqual(len(self.vm.host["ai_messages"]), 2)
+        self.assertEqual(self.vm.host["ai_messages"][0], original_messages[0])
+        self.assertEqual(self.vm.host["ai_messages"][1], original_messages[1])
+        self.assertIn("diagnostics were not deleted", out.getvalue())
+        logger = self.vm.host.get("diagnostic_log")
+        if logger is not None:
+            rows = logger.connection.execute("SELECT event_type FROM timeline WHERE event_type = 'ai_context_snipped'").fetchall()
+            self.assertTrue(rows)
+
+    def test_answer_reuses_existing_unanswered_user_and_appends_only_new_assistant(self):
+        import ai
+        self.vm.host["ai_messages"] = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "please answer this"},
+        ]
+        captured = []
+
+        class FakeSSE:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def __iter__(self):
+                yield b'data: {"choices": [{"delta": {"content": "new answer"}}]}\n\n'
+                yield b"data: [DONE]\n\n"
+
+        def fake_stream(base_url, api_key, model, messages, tools, **kwargs):
+            captured.append([dict(m) for m in messages])
+            return FakeSSE()
+
+        out = io.StringIO()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_stream), \
+             contextlib.redirect_stdout(out):
+            self.vm.dictate("answer")
+
+        self.assertEqual([m["role"] for m in captured[0]].count("user"), 1)
+        self.assertEqual(captured[0][-1]["content"], "please answer this")
+        self.assertNotIn("answer", [m.get("content") for m in captured[0] if m.get("role") == "user"])
+        msgs = self.vm.host["ai_messages"]
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant"])
+        self.assertEqual(msgs[-1]["content"], "new answer")
+        self.assertEqual(msgs[1]["content"], "please answer this")
+        self.assertIn("please answer this", out.getvalue())
+
+    def test_answer_refuses_stateful_or_answered_context(self):
+        self.vm.host["ai_active_session_id"] = "sess_remote"
+        with self.assertRaisesRegex(KernelError, "Stateful"):
+            self.vm.dictate("answer")
+        self.vm.host.pop("ai_active_session_id")
+        self.vm.host["ai_messages"] = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "already answered"},
+        ]
+        with self.assertRaisesRegex(KernelError, "unanswered user message"):
+            self.vm.dictate("answer")
+
+    def test_snip_refuses_stateful_and_dangling_tool_call(self):
+        import ai
+        self.vm.host["ai_active_session_id"] = "sess_remote"
+        with self.assertRaisesRegex(RuntimeError, "Stateful"):
+            ai.snip_ai_context(self.vm)
+        self.vm.host.pop("ai_active_session_id")
+        self.vm.host["ai_messages"] = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
+        ]
+        with self.assertRaisesRegex(RuntimeError, "incomplete tool exchange"):
+            ai.snip_ai_context(self.vm)
+
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print(" Running peforth Architectural & Self-Test Suite")
