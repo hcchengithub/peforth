@@ -2490,6 +2490,24 @@ class TestCLISmoke(unittest.TestCase):
             def isatty(self):
                 return True
 
+        def _run_cli_with_fake_tty(vm, fake_stdin, out_buf, err_buf=None):
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(sys, "stdin", fake_stdin))
+                stack.enter_context(patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}))
+                stack.enter_context(contextlib.redirect_stdout(out_buf))
+                if err_buf is not None:
+                    stack.enter_context(contextlib.redirect_stderr(err_buf))
+                prompt_session_mock = None
+                try:
+                    import prompt_toolkit  # noqa: F401
+                except ImportError:
+                    pass
+                else:
+                    prompt_session_mock = stack.enter_context(patch("prompt_toolkit.PromptSession"))
+                vm.dictate("?cli")
+                if prompt_session_mock is not None:
+                    prompt_session_mock.assert_not_called()
+
         vm = VM({"headless": True, "__file__dir__": str(HERE)})
         vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
         vm.host["headless"] = False
@@ -2498,11 +2516,7 @@ class TestCLISmoke(unittest.TestCase):
         fake_in = FakeTTY("/resume\n")
         out = io.StringIO()
         err = io.StringIO()
-        with patch.object(sys, "stdin", fake_in), \
-             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
-             contextlib.redirect_stdout(out), \
-             contextlib.redirect_stderr(err):
-            vm.dictate("?cli")
+        _run_cli_with_fake_tty(vm, fake_in, out, err)
 
         rendered = out.getvalue()
         self.assertIn("30", rendered)
@@ -2514,10 +2528,7 @@ class TestCLISmoke(unittest.TestCase):
         vm.host["argv"] = ["-e", "pause"]
         fake_in_cancel = FakeTTY("/cancel\n")
         out2 = io.StringIO()
-        with patch.object(sys, "stdin", fake_in_cancel), \
-             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
-             contextlib.redirect_stdout(out2):
-            vm.dictate("?cli")
+        _run_cli_with_fake_tty(vm, fake_in_cancel, out2)
         self.assertEqual(vm.host.get("paused_tasks"), [])
 
     def test_run_monitor_word_defined(self):

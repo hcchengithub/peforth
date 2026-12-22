@@ -94,9 +94,18 @@ code repl
     if not suppress_greeting:
         vm.dictate("greeting")
 
-    # Try prompt_toolkit for modern CLI multiline & tab completion support if connected to an interactive TTY
+    # Try prompt_toolkit for modern CLI multiline & tab completion support if connected to a real OS TTY
+    def _has_real_tty_stdin():
+        if sys.stdin is None or not hasattr(sys.stdin, "isatty") or not sys.stdin.isatty():
+            return False
+        try:
+            fd = sys.stdin.fileno()
+        except Exception:
+            return False
+        return isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0
+
     pt_session = None
-    if sys.stdin.isatty():
+    if _has_real_tty_stdin():
         try:
             from prompt_toolkit import PromptSession
             from prompt_toolkit.filters import has_completions
