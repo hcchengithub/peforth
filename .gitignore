@@ -2,6 +2,8 @@
 .env.*.tmp
 providers.yaml
 providers.yml
+config.yaml
+config.yml
 __pycache__/
 *.py[cod]
 *$py.class
