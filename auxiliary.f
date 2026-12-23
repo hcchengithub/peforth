@@ -1138,17 +1138,43 @@ code md
     else:
         text = ""
         msgs = vm.host.get("ai_messages", [])
-        for m in reversed(msgs):
+        asst_idx = None
+        asst_text = ""
+        for idx in range(len(msgs) - 1, -1, -1):
+            m = msgs[idx]
             if isinstance(m, dict) and m.get("role") == "assistant" and m.get("content"):
                 content = m.get("content")
                 if isinstance(content, str):
-                    text = content
+                    asst_text = content
+                    asst_idx = idx
                     break
                 elif isinstance(content, list):
                     parts = [p.get("text", "") for p in content if isinstance(p, dict)]
-                    text = "".join(parts)
-                    if text:
+                    asst_text = "".join(parts)
+                    if asst_text:
+                        asst_idx = idx
                         break
+
+        if asst_text and asst_idx is not None:
+            user_text = ""
+            for idx in range(asst_idx - 1, -1, -1):
+                m = msgs[idx]
+                if isinstance(m, dict) and m.get("role") == "user" and m.get("content"):
+                    content = m.get("content")
+                    if isinstance(content, str):
+                        user_text = content
+                        break
+                    elif isinstance(content, list):
+                        parts = [p.get("text", "") for p in content if isinstance(p, dict)]
+                        user_text = "".join(parts)
+                        if user_text:
+                            break
+
+            if user_text.strip():
+                quoted_user = "\n".join(f"> {line}" for line in user_text.strip().splitlines())
+                text = f"### 👤 User\n\n{quoted_user}\n\n---\n\n### 🤖 Assistant\n\n{asst_text.strip()}"
+            else:
+                text = asst_text
 
     if not text.strip():
         print("[md] 沒有可渲染的內容（TIB 為空且尚無 AI 回應記錄）。")
@@ -1157,5 +1183,5 @@ code md
     vm.push(text)
     yield from vm.call(vm.tick("(md)"))
 end-code
-// ( <text> -- ) Read remaining TIB text (or last AI response if TIB is empty) and render via (md).
+// ( <text> -- ) Read remaining TIB text (or last Q&A turn if TIB is empty) and render via (md).
 last :: safe=True

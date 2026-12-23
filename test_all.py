@@ -6255,6 +6255,48 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
 
 
 
+    def test_md_word_renders_user_and_assistant_turn(self):
+            from projectk import Task
+            rendered = []
+            orig_parent_md = self.vm.tick("(md)")
+            self.vm.define("(md)", lambda v: rendered.append(v.pop()), properties={"safe": True})
+            old_msgs = self.vm.host.get("ai_messages")
+            try:
+                # 1. Custom text passed via TIB
+                Task(self.vm, self.vm.evaluate("md Custom text preview")).resume()
+                self.assertEqual(len(rendered), 1)
+                self.assertEqual(rendered[-1], "Custom text preview")
+    
+                # 2. Extract Q&A pair from ai_messages
+                self.vm.host["ai_messages"] = [
+                    {"role": "user", "content": "How to write bubble sort in Forth?"},
+                    {"role": "assistant", "content": [{"type": "text", "text": "Here is Forth bubble sort..."}]},
+                ]
+                Task(self.vm, self.vm.evaluate("md")).resume()
+                self.assertEqual(len(rendered), 2)
+                self.assertIn("### 👤 User", rendered[-1])
+                self.assertIn("> How to write bubble sort in Forth?", rendered[-1])
+                self.assertIn("### 🤖 Assistant", rendered[-1])
+                self.assertIn("Here is Forth bubble sort...", rendered[-1])
+    
+                # 3. Across intermediate tool calls
+                self.vm.host["ai_messages"] = [
+                    {"role": "user", "content": "What is 1+1?\nLine 2"},
+                    {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "function": {"name": "calc"}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "2"},
+                    {"role": "assistant", "content": "The answer is 2."},
+                ]
+                Task(self.vm, self.vm.evaluate("md")).resume()
+                self.assertEqual(len(rendered), 3)
+                self.assertIn("### 👤 User", rendered[-1])
+                self.assertIn("> What is 1+1?\n> Line 2", rendered[-1])
+                self.assertIn("### 🤖 Assistant", rendered[-1])
+                self.assertIn("The answer is 2.", rendered[-1])
+            finally:
+                self.vm.words["(md)"] = orig_parent_md
+                if old_msgs is not None:
+                    self.vm.host["ai_messages"] = old_msgs
+
 if __name__ == "__main__":
     print("=" * 60)
     print(" Running peforth Architectural & Self-Test Suite")
