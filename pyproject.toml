@@ -21,11 +21,11 @@ f = "main:main"
 peforth = "main:main"
 
 [tool.setuptools]
-[tool.setuptools.dynamic]
-version = { file = ["version.txt"] }
-
 py-modules = ["main", "projectk", "ai", "diagnostic_log", "session_store"]
 packages = ["tools"]
+
+[tool.setuptools.dynamic]
+version = { file = ["version.txt"] }
 
 [tool.setuptools.package-data]
 "*" = ["*.f", "*.md", "version.txt", "skills/**/*"]
