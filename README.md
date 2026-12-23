@@ -4,6 +4,17 @@
 
 > **"Forth drives Forth; Python provides host primitives."**
 
+## 📘 User Guide / 使用者指南
+
+> **New to peforth? Start with the User Guide.**
+>
+> - **正體中文：** [開啟 peforth 使用者指南](docs/user/user-guide-tw.md)
+> - **English:** [Open the peforth User Guide](docs/user/user-guide-en.md)
+
+The guides cover quick start, everyday Forth use, AI features, configuration, sessions, diagnostics, and the Forth–Python bridge.
+
+---
+
 Since peforth 2.1.0, the environment has shifted from a Python-centric monolithic supervisor to a pure Forth-driven architecture:
 - **Minimal Bootloader (`main.py`)**: A tiny 9-line bootstrap shim.
 - **Dependency-Free Micro-Kernel (`projectk.py`)**: Zero external dependencies, strictly 2 seed words (`code` and `end-code`), uniform `KernelError`, and generator coroutines.
