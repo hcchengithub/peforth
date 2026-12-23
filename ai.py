@@ -2314,10 +2314,15 @@ def install_security_guard(vm):
                     saved_stdout = sys.stdout
                     if isinstance(saved_stdout, TeeOutput):
                         sys.stdout = saved_stdout.target
+                    vm.host["pending_security_review"] = {
+                        "word": display_word,
+                        "task": task,
+                    }
                     vm.host["pending_ai_task"] = task
                     try:
                         yield vm.pause()
                     finally:
+                        vm.host.pop("pending_security_review", None)
                         if isinstance(saved_stdout, TeeOutput) and not saved_stdout.closed:
                             sys.stdout = saved_stdout
                     _log_event(vm, "approval_received", turn_id=turn_id,
