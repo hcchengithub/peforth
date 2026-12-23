@@ -26,6 +26,10 @@
 ### What is peforth?
 **peforth** is an AI-first Forth programming environment hosted by Python. It unites the minimal, stack-based virtual machine and incremental compilation of Forth with Python's rich standard library and ecosystem.
 
+### Explore the peforth Repository with AI
+
+For explanations grounded in the implementation, open the peforth repository in a repository-aware coding assistant such as GitHub Copilot or the Gemini sidebar in Chrome. Give the assistant access to the repository and relevant files, then ask it to trace a feature through the source, explain a design decision, or compare the documentation with the implementation. This is especially useful when the user guide does not cover a detail; treat the guide as the operational reference and use repository exploration for deeper implementation questions.
+
 In traditional software, Forth often runs in an isolated, flat-memory sandbox. In peforth:
 - **Forth orchestrates logic and interaction**: controlling the interactive loop, compiling new words, and structuring execution pipelines.
 - **Python supplies host primitives and system facilities**: providing direct access to the filesystem, OS APIs, networking, and SQLite databases.
@@ -50,6 +54,8 @@ AI capabilities in peforth rest upon two complementary pillars:
    - Attributes: Markdown-based manuals providing operational context, background, and examples.
 
 In short: **Skills guide AI judgment; Words carry out precise execution**.
+
+For a deeper explanation of how Forth words and skills work together, see the tutorial [Forth Words as Agent Capabilities](../tutor/words%20and%20skills/forth-words-as-agent-capabilities.md).
 
 ---
 
@@ -266,6 +272,10 @@ peforth provides built-in system tools for AI automation:
 Under security approval, the AI can invoke host commands:
 - **PowerShell**: `/pwsh Get-Process`
 - **WSL / Bash**: `/bash ls -la /var/log`
+- **Worked examples**: [Checking BIOS and EC versions](../development/Tour%20Guides/01%20Checking-BIOS-and-EC-Versions.md) and [reviewing Windows Event Logs](../development/Tour%20Guides/02%20Reviewing-Windows-Event-Logs.md).
+
+
+
 
 ### 2. Screen Perception & Vision
 When using a vision-capable model:
@@ -291,6 +301,7 @@ Prompt users or confirm critical actions:
 chat> /s" Backup completed. Restart service now?" s" Notice" s" YesNo" Windows-Message-Box . cr
 ```
 Supported button sets: `OK`, `OKCancel`, `YesNo`, `YesNoCancel`, `RetryCancel`.
+For a walkthrough of discovering and using this word, see [Showing a Windows message box](../development/Tour%20Guides/03%20Windows-Message-Box-Hello-World.md).
 
 ### 5. Completion Chimes (Nokia Tune)
 When an AI turn takes longer than 30 seconds, peforth plays a gentle Nokia phrase to signal completion:
@@ -304,6 +315,7 @@ Configure LINE Messaging API in `.env` to receive phone notifications upon job c
 chat> Run the disk defragmentation, then send me a LINE notification with the summary
 ```
 (uses `line-notify`; requires `LINE_CHANNEL_ACCESS_TOKEN` and `LINE_USER_ID`).
+For a separate walkthrough of installing the LINE desktop app (not push notifications), see [Installing LINE Messenger](../development/Tour%20Guides/04%20Installing-LINE-Messenger.md).
 
 ---
 

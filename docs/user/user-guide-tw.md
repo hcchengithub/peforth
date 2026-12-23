@@ -26,6 +26,10 @@
 ### 什麼是 peforth？
 **peforth** 是一個以 Python 為宿主語言、專為 AI 協同設計的現代 Forth 程式設計環境。它結合了 Forth 語言極致精簡的堆疊虛擬機（Stack Machine）、即時互動解譯能力，以及 Python 龐大成熟的套件生態系。
 
+### 透過 AI 探索 peforth 原始碼倉庫
+
+若想取得以實際實作為依據的解說，可在 GitHub Copilot 或 Chrome 的 Gemini 側邊欄等具備 repository 上下文的程式助理中開啟 peforth 倉庫，並提供相關檔案。接著可以請助理沿著原始碼追查某項功能、解釋設計考量，或比對文件與實作。當使用指南沒有涵蓋某個細節時，這種方式尤其有用：使用指南適合作為操作參考，探索原始碼則可深入了解實作。
+
 在傳統軟體中，Forth 通常運行在封閉且平坦的記憶體沙盒中；而在 peforth 裡：
 - **Forth 負責主導邏輯與排程**：控制互動流程、編譯新詞、組織工作管線。
 - **Python 負責提供底層原語與系統設施**：直接存取檔案系統、作業系統 API、網路協定與 SQLite 資料庫。
@@ -50,6 +54,8 @@
    - 特點：以 Markdown 文件為主，提供背景知識、操作範例與注意事項。
 
 簡言之：**Skills 指引 AI 思考，Words 協助 AI 精準執行**。
+
+延伸閱讀：〈[以 Forth Word 作為 Agent 的能力](../tutor/words%20and%20skills/forth-words-as-agent-capabilities-tw.md)〉。
 
 ---
 
@@ -270,6 +276,10 @@ peforth 具備多元的系統整合工具，可讓 AI 協助完成終端操作�
 在安全核准機制把關下，AI 可透過 Forth 調用作業系統命令：
 - **PowerShell 執行**：`/pwsh Get-Process`
 - **WSL / Bash 執行**：`/bash ls -la /var/log`
+- **實際操作範例**：[檢查 BIOS 與 EC 版本](../development/Tour%20Guides/01%20Checking-BIOS-and-EC-Versions.md)，以及[檢查 Windows Event Log](../development/Tour%20Guides/02%20Reviewing-Windows-Event-Logs.md)。
+
+
+
 
 ### 2. 螢幕截圖與視覺辨識（Vision）
 當使用的模型支援多模態（Vision）能力時，可直接要求 AI 判讀畫面或圖片：
@@ -299,6 +309,7 @@ peforth 具備多元的系統整合工具，可讓 AI 協助完成終端操作�
 chat> /s" 備份作業已完成，是否立即重啟服務？" s" 系統通知" s" YesNo" Windows-Message-Box . cr
 ```
 支援按鈕類型：`OK`, `OKCancel`, `YesNo`, `YesNoCancel`, `RetryCancel`。
+若想看如何尋找並呼叫此 Word，請參閱[顯示 Windows Message Box](../development/Tour%20Guides/03%20Windows-Message-Box-Hello-World.md)的操作示範。
 
 ### 5. 完成提示音（Nokia Tune）
 當 AI 任務執行超過 30 秒時，peforth 會自動播放經典的 Nokia 短樂句提醒您任務完成，避免切換視窗時乾等。您也可以隨時手動播放：
@@ -312,6 +323,7 @@ chat> /s" 備份作業已完成，是否立即重啟服務？" s" 系統通知" 
 chat> 跑完磁碟重組後，發送一則 LINE 通知告訴我執行結果
 ```
 底層對應指令：`line-notify`（需於 `.env` 中設定 `LINE_CHANNEL_ACCESS_TOKEN` 與 `LINE_USER_ID`）。
+若要參考安裝 LINE 桌面應用程式的流程（不同於 LINE 推播通知），請見[安裝 LINE Messenger](../development/Tour%20Guides/04%20Installing-LINE-Messenger.md)。
 
 ---
 
