@@ -1457,17 +1457,19 @@ code (greeting-banner)
         print("\np e f o r t h   v 2")
 
     runtime_modified = None
+    ver = "unknown"
     try:
         import ai
+        ver = ai.get_version()
         runtime_latest = (ai.detect_system_info(vm).get("runtime_latest") or {})
         runtime_modified = runtime_latest.get("modified")
     except Exception:
         pass
 
     if isinstance(runtime_modified, str) and runtime_modified:
-        print(f"2.1.0 - Runtime modified: {runtime_modified}")
+        print(f"{ver} - Runtime modified: {runtime_modified}")
     else:
-        print("2.1.0")
+        print(f"{ver}")
 
     fallback_notice = vm.host.get("ai_fallback_notice")
     if fallback_notice:

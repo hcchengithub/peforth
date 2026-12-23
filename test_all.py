@@ -2554,7 +2554,8 @@ class TestGreetingWord(unittest.TestCase):
             vm.dictate("greeting")
         output = out.getvalue()
         self.assertIn("p e f o r t h   v 2", output)
-        self.assertIn("2.1.0", output)
+        import ai
+        self.assertIn(ai.get_version(), output)
         self.assertIn("Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth.", output)
         self.assertIn("Chat with AI directly. Type '/help' for instructions, '/forth' for Forth mode.", output)
         self.assertIn("[Enter] submits / [Ctrl+J] adds a line / [Esc] interrupt.", output)
