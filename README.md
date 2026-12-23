@@ -1,10 +1,10 @@
-# peforth v2.1.0
+# peforth v2.1.4
 
 **peforth is an AI-first Forth programming environment hosted by Python.**
 
 > **"Forth drives Forth; Python provides host primitives."**
 
-In peforth 2.1.0, the environment shifts from a Python-centric monolithic supervisor to a pure Forth-driven architecture:
+Since peforth 2.1.0, the environment has shifted from a Python-centric monolithic supervisor to a pure Forth-driven architecture:
 - **Minimal Bootloader (`main.py`)**: A tiny 9-line bootstrap shim.
 - **Dependency-Free Micro-Kernel (`projectk.py`)**: Zero external dependencies, strictly 2 seed words (`code` and `end-code`), uniform `KernelError`, and generator coroutines.
 - **Forth-Level REPL (`repl.f`)**: Multiline interactive input accumulation and dual-mode switching (`chat>` and `>`).

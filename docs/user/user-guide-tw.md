@@ -1,6 +1,6 @@
-# peforth 2.1.0 使用者指南 (User Guide)
+# peforth 2.1.4 使用者指南 (User Guide)
 
-**適用版本：** `peforth v2.1.0`  
+**適用版本：** `peforth v2.1.4`
 > **"Forth drives Forth; Python provides host primitives."**  
 > **"You describe what you want. AI writes the Forth."**
 
@@ -73,7 +73,7 @@ f
 
 ```text
 p e f o r t h   v 2
-2.1.0
+2.1.4
 
 Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth.
 Chat with AI directly. Type '/help' for instructions, '/forth' for Forth mode.

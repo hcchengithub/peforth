@@ -1,6 +1,6 @@
-# peforth 2.1.0 User Guide
+# peforth 2.1.4 User Guide
 
-**Applicable Version:** `peforth v2.1.0`  
+**Applicable Version:** `peforth v2.1.4`
 > **"Forth drives Forth; Python provides host primitives."**  
 > **"You describe what you want. AI writes the Forth."**
 
@@ -73,7 +73,7 @@ If a valid AI provider key is configured, peforth launches directly into convers
 
 ```text
 p e f o r t h   v 2
-2.1.0
+2.1.4
 
 Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth.
 Chat with AI directly. Type '/help' for instructions, '/forth' for Forth mode.

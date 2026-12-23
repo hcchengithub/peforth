@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "peforth"
 dynamic = ["version"]
-description = "peforth 2.1.0: Forth-driven AI pair programmer hosted by Python"
+description = "peforth 2.1.4: Forth-driven AI pair programmer hosted by Python"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
