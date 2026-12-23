@@ -16,3 +16,6 @@ dist/
 docs/development/peforth-devlog.txt
 user.f
 uv.lock
+
+/db/
+/tmp/
