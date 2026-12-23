@@ -31,6 +31,21 @@ import urllib.request
 import uuid
 
 from projectk import KernelError
+def get_version() -> str:
+    """Return the peforth version string from version.txt or package metadata."""
+    version_file = Path(__file__).resolve().parent / "version.txt"
+    try:
+        version = version_file.read_text(encoding="utf-8").strip()
+        if version:
+            return version
+    except OSError:
+        pass
+    try:
+        from importlib.metadata import version as pkg_version
+        return pkg_version("peforth")
+    except Exception:
+        return "unknown"
+
 from session_store import (
     SCHEMA_VERSION,
     SessionStore,
@@ -1798,7 +1813,7 @@ def init_diagnostics(vm, *, database_path=None, force=False):
         runtime_dir = Path(file_dir).resolve() if file_dir else Path(__file__).resolve().parent
         metadata = {
             "argv": sys.argv,
-            "version": "2.1.0",
+            "version": get_version(),
         }
         runtime_id = logger.start_runtime(
             source_path=_reported_source_path(runtime_dir, vm=vm),

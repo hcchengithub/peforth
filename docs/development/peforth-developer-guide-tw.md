@@ -1,6 +1,6 @@
-# peforth 2.1.0 共用 Forth Kernel 技術手冊與架構設計理念
+# peforth 2.1.0 共用 Forth Kernel 開發者指南與架構設計理念
 
-> **版本**：peforth 2.1.0 核心技術架構規範手冊
+> **版本**：peforth 2.1.0 核心技術架構與開發者指南 · [English Edition](peforth-developer-guide-en.md)
 > **適用環境**：Python 3.10+ / Linux, WSL, Windows
 > **核心源碼**：`main.py`, `init.f`, `peforth.f`, `projectk.py`, `base.f`, `auxiliary.f`, `ai.f`, `herdr.f`, `repl.f`, `ai.py`
 
@@ -20,19 +20,19 @@
 
 在 2.1.0 中，系統將互動流程的主導權交由 Forth，並以不到 20 行的精簡 Bootstrap（`main.py`）喚醒無依賴微核心（`projectk.py`），透過 `init.f` 逐步建構出完整的 Compiler 與 Loader，並最終由 Forth 自行控制 REPL 互動迴圈（`repl.f`）與 AI 助理協同流程。
 
-本手冊是 peforth 2.1.0 的系統架構手冊與設計理念記錄。本手冊**不做**傳統 Forth 語法的入門字典（各 Word 本身已內建 `help` 與 `comment` 自我文檔），而是深入剖析 peforth 如何用一個僅數百行程式碼的微核心，在動態物件世界中重建純粹的 Forth 哲學，並說明 Coroutine 與 AI 協同安全機制如何融入 Forth 的執行模型。
+本指南是 peforth 2.1.0 的系統架構與開發者指南記錄。本指南**不做**傳統 Forth 語法的入門字典（各 Word 本身已內建 `help` 與 `comment` 自我文檔），而是深入剖析 peforth 如何用一個僅數百行程式碼的微核心，在動態物件世界中重建純粹的 Forth 哲學，並說明 Coroutine 與 AI 協同安全機制如何融入 Forth 的執行模型。
 
 > [!TIP]
 > **想直接動手跑起來？**
-> 若您希望立即在終端機操作、執行互動 REPL 或設定環境變數與多模型配置，請參閱 repository 根目錄的 [README.md](../../README.md) 以及 [AI User Manual](ai.md)。
-> 本手冊（Manual）聚焦 peforth 的核心架構設計理念；安裝與環境配置請以 README.md 為準。
+> 若您希望立即在終端機操作、執行互動 REPL 或設定環境變數與多模型配置，請參閱 repository 根目錄的 [README.md](../../README.md) 以及 [AI User Manual](../user/ai.md)。
+> 本指南（Developer Guide）聚焦 peforth 的核心架構設計理念；安裝與環境配置請以 README.md 為準。
 
 ---
 
 
 > [!TIP]
 > **讓 AI 成為閱讀 source code 的夥伴**
-> 本手冊著重架構與設計理念，不打算在每一節窮盡所有實作細節。閱讀時無論有沒有明確疑問，都可以善用 GitHub Copilot，或 Chrome browser 的 Gemini 側邊欄，直接針對 repo、source code 與相關文件提問、追問與探索。從 `create ... does>` 到 Task、Session Mirror 與 Diagnostics Logging，都很適合這樣深入研究。
+> 本指南著重架構與設計理念，不打算在每一節窮盡所有實作細節。閱讀時無論有沒有明確疑問，都可以善用 GitHub Copilot，或 Chrome browser 的 Gemini 側邊欄，直接針對 repo、source code 與相關文件提問、追問與探索。從 `create ... does>` 到 Task、Session Mirror 與 Diagnostics Logging，都很適合這樣深入研究。
 
 ---
 

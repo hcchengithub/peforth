@@ -156,6 +156,21 @@ code repl
             @bindings.add("c-i", eager=True)
             def _tab_complete(event):
                 buf = event.current_buffer
+                # When an AI action is awaiting security review, Tab cycles through review options
+                if vm.host.get("pending_security_review"):
+                    options = ["/trust-task resume", "/resume", "/steer ", "/cancel"]
+                    stripped = buf.text.strip()
+                    normalized = "/steer " if stripped == "/steer" else stripped
+                    if not stripped or normalized in options:
+                        try:
+                            cur_idx = options.index(normalized)
+                            next_idx = (cur_idx + 1) % len(options)
+                        except ValueError:
+                            next_idx = 0
+                        buf.text = options[next_idx]
+                        buf.cursor_position = len(buf.text)
+                        return
+
                 if buf.complete_state is None:
                     buf.start_completion(select_first=True)
 

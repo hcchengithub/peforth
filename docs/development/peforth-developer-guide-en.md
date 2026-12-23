@@ -1,11 +1,11 @@
-# peforth 2.1.0 — Forth Kernel Technical Manual and Architectural Philosophy
+# peforth 2.1.0 — Forth Kernel Architecture and Developer Guide
 
-> English edition · Companion to the Traditional Chinese [peforth manual](peforth%20manual.md).
+> English edition · Companion to the Traditional Chinese [peforth developer guide](peforth-developer-guide-tw.md).
 >
 > Runtime: Python 3.10+ on Linux, WSL, and Windows.
 > Principal sources: `main.py`, `init.f`, `peforth.f`, `projectk.py`, `base.f`, `auxiliary.f`, `ai.f`, `herdr.f`, `repl.f`, and `ai.py`.
 
-This is an **architecture and design manual**, not an exhaustive dictionary word reference. Every Forth word provides runtime help and comments via `help` and `see`. For installation, virtual environment setup, configuration (`.env` and `providers.yaml`), the `f` CLI command, and quick start instructions, please consult the repository [README](../../README.md). For details on the AI assistant, also see [AI User Manual](ai.md).
+This is an **architecture and developer guide**, not an exhaustive dictionary word reference. Every Forth word provides runtime help and comments via `help` and `see`. For installation, virtual environment setup, configuration (`.env` and `providers.yaml`), the `f` CLI command, and quick start instructions, please consult the repository [README](../../README.md). For details on the AI assistant, also see [AI User Manual](../user/ai.md).
 
 ---
 

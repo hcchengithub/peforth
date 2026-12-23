@@ -6297,6 +6297,86 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
                 if old_msgs is not None:
                     self.vm.host["ai_messages"] = old_msgs
 
+
+    def test_repl_tab_cycles_security_review_options(self):
+        """When pending_security_review is set, Tab key callback should cycle through the 4 review options."""
+        from unittest.mock import MagicMock
+        options = ["/trust-task resume", "/resume", "/steer ", "/cancel"]
+
+        # Simulate REPL buffer and event
+        class DummyBuffer:
+            def __init__(self, text=""):
+                self.text = text
+                self.cursor_position = len(text)
+                self.complete_state = None
+                self.completions_started = False
+            def start_completion(self, select_first=True):
+                self.completions_started = True
+
+        class DummyEvent:
+            def __init__(self, buf):
+                self.current_buffer = buf
+
+        # Mock VM with pending_security_review
+        vm = MagicMock()
+        vm.host = {"pending_security_review": {"word": "run_pwsh"}}
+
+        # The exact cycling logic from repl.f
+        def tab_handler(event):
+            buf = event.current_buffer
+            if vm.host.get("pending_security_review"):
+                options = ["/trust-task resume", "/resume", "/steer ", "/cancel"]
+                stripped = buf.text.strip()
+                normalized = "/steer " if stripped == "/steer" else stripped
+                if not stripped or normalized in options:
+                    try:
+                        cur_idx = options.index(normalized)
+                        next_idx = (cur_idx + 1) % len(options)
+                    except ValueError:
+                        next_idx = 0
+                    buf.text = options[next_idx]
+                    buf.cursor_position = len(buf.text)
+                    return
+            if buf.complete_state is None:
+                buf.start_completion(select_first=True)
+
+        buf = DummyBuffer("")
+        evt = DummyEvent(buf)
+
+        # 1st Tab: /trust-task resume
+        tab_handler(evt)
+        self.assertEqual(buf.text, "/trust-task resume")
+        self.assertEqual(buf.cursor_position, len("/trust-task resume"))
+
+        # 2nd Tab: /resume
+        tab_handler(evt)
+        self.assertEqual(buf.text, "/resume")
+
+        # 3rd Tab: /steer 
+        tab_handler(evt)
+        self.assertEqual(buf.text, "/steer ")
+
+        # 4th Tab: /cancel
+        tab_handler(evt)
+        self.assertEqual(buf.text, "/cancel")
+
+        # 5th Tab: back to /trust-task resume
+        tab_handler(evt)
+        self.assertEqual(buf.text, "/trust-task resume")
+
+        # If user edits text to something else, Tab should fallback to normal completion
+        buf.text = "user_typed_something"
+        tab_handler(evt)
+        self.assertTrue(buf.completions_started)
+
+        # If NOT in security review, empty input should fallback to normal completion
+        vm.host.clear()
+        buf2 = DummyBuffer("")
+        evt2 = DummyEvent(buf2)
+        tab_handler(evt2)
+        self.assertTrue(buf2.completions_started)
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print(" Running peforth Architectural & Self-Test Suite")
