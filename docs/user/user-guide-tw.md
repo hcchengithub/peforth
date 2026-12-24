@@ -56,6 +56,7 @@
 簡言之：**Skills 指引 AI 思考，Words 協助 AI 精準執行**。
 
 延伸閱讀：〈[以 Forth Word 作為 Agent 的能力](../tutor/words%20and%20skills/forth-words-as-agent-capabilities-tw.md)〉。
+另請參閱：〈[peforth Words 的確定性：Agentic AI 缺漏的那塊拼圖](peforth-words-determinism-agentic-ai-tw.md) / [English version](peforth-words-determinism-agentic-ai-en.md)〉，透過 Notepad++ 操作示範 Forth word 與 Agentic AI Skill 如何保存、呼叫及改良成功經驗。
 
 ---
 

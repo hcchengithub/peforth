@@ -56,6 +56,7 @@ AI capabilities in peforth rest upon two complementary pillars:
 In short: **Skills guide AI judgment; Words carry out precise execution**.
 
 For a deeper explanation of how Forth words and skills work together, see the tutorial [Forth Words as Agent Capabilities](../tutor/words%20and%20skills/forth-words-as-agent-capabilities.md).
+For a practical comparison of how Forth words and Agentic AI skills capture, invoke, and improve a successful workflow, see [Deterministic Forth Words: The Missing Piece in Agentic AI](peforth-words-determinism-agentic-ai-en.md) / [繁體中文版](peforth-words-determinism-agentic-ai-tw.md).
 
 ---
 
