@@ -6583,78 +6583,192 @@ def resolve_default_backup_dir(project_name: str = "peforth", vm=None) -> Path:
     return candidates[0]
 
 
-def backup_databases(dest_dir: str | Path | None = None, *, vm=None, project_name: str = "peforth") -> list[dict]:
-    """Safely back up active SQLite databases using SQLite online backup API.
+def _machine_nickname(vm=None, project_name="peforth"):
+    """Resolve current host backup nickname from user.f MACHINE_ALIASES."""
+    import ast
+    import os
+    import platform
+    import re
+    from pathlib import Path
 
-    Refuses to overwrite existing files, refuses to back up onto source databases,
-    and runs PRAGMA integrity_check on the target databases before succeeding.
+    hostname = platform.node().strip().upper()
+    if not hostname:
+        raise RuntimeError("Cannot determine computer hostname; refusing backup.")
+
+    aliases = {}
+    if vm is not None:
+        word = vm.words.get("git-check")
+        source = getattr(word, "source", "") if word else ""
+        match = re.search(r"MACHINE_ALIASES\s*=\s*\{(.*?)\n\s*\}", source, re.S)
+        if match:
+            try:
+                aliases.update({str(k).strip().upper(): str(v).strip() for k, v in ast.literal_eval("{" + match.group(1) + "}").items()})
+            except Exception:
+                pass
+
+    import ai
+    user_files = []
+    for env_name in ("OneDriveConsumer", "OneDriveCommercial", "OneDrive"):
+        root = os.environ.get(env_name)
+        if root:
+            user_files.append(Path(root) / "Documents" / f".{project_name}" / "user.f")
+    user_files.extend((
+        Path.home() / "OneDrive" / "Documents" / f".{project_name}" / "user.f",
+        ai._runtime_config_path(vm) / "user.f",
+    ))
+    for user_file in user_files:
+        try:
+            if not user_file.is_file():
+                continue
+            text = user_file.read_text(encoding="utf-8")
+            match = re.search(r"MACHINE_ALIASES\s*=\s*\{(.*?)\n\s*\}", text, re.S)
+            if not match:
+                continue
+            parsed = ast.literal_eval("{" + match.group(1) + "}")
+            aliases.update({str(k).strip().upper(): str(v).strip() for k, v in parsed.items()})
+            if hostname in aliases:
+                break
+        except Exception:
+            continue
+
+    nickname = aliases.get(hostname, "").strip()
+    if not nickname:
+        raise RuntimeError(f"No backup nickname configured for hostname {hostname!r} in user.f MACHINE_ALIASES; refusing shared filename.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", nickname):
+        raise RuntimeError(f"Invalid backup nickname {nickname!r} for hostname {hostname!r}.")
+    return nickname
+
+
+def backup_databases(dest_dir: str | Path | None = None, *, vm=None, project_name: str = "peforth") -> list[dict]:
+
+    """Back up SQLite databases as <machine-nickname>-<original-filename>.
+
+
+
+    Integrity-checks temporary snapshots before atomically replacing only this
+
+    machine's prefixed files; other machines' backups are left untouched.
+
     """
+
+    import os
+
     import sqlite3
+
+    import tempfile
+
     from contextlib import closing
 
+
+
+    nickname = _machine_nickname(vm, project_name)
+
     if dest_dir and str(dest_dir).strip():
+
         outdir = Path(dest_dir).expanduser().resolve()
+
     else:
+
         outdir = resolve_default_backup_dir(project_name, vm).resolve()
 
-    sources: list[Path] = []
-    # Session mirror DB (if applicable)
-    try:
-        if "_session_db_path" in globals():
-            s_cand = Path(_session_db_path())
-            if s_cand.is_file():
-                sources.append(s_cand)
-    except Exception:
-        pass
 
-    # Diagnostics DB
-    try:
-        if "_diagnostic_db_path" in globals():
-            d_cand = Path(_diagnostic_db_path(vm))
-            if d_cand.is_file():
-                sources.append(d_cand)
-    except Exception:
-        pass
+
+    sources: list[Path] = []
+
+    for resolver in (_session_db_path, lambda: _diagnostic_db_path(vm)):
+
+        try:
+
+            candidate = Path(resolver())
+
+            if candidate.is_file() and candidate.resolve() not in {p.resolve() for p in sources}:
+
+                sources.append(candidate)
+
+        except Exception:
+
+            pass
 
     if not sources:
+
         raise FileNotFoundError("No active SQLite database files found to back up.")
 
+
+
     outdir.mkdir(parents=True, exist_ok=True)
+
     if not outdir.is_dir():
+
         raise NotADirectoryError(f"Destination is not a directory: {outdir}")
 
-    destinations = [outdir / src.name for src in sources]
-    for src, dst in zip(sources, destinations):
+
+
+    pairs = []
+
+    for src in sources:
+
+        dst = outdir / f"{nickname}-{src.name}"
+
         if src.resolve() == dst.resolve():
+
             raise RuntimeError(f"Refusing to back up a database onto itself: {src}")
 
-    existing = [str(dst) for dst in destinations if dst.exists()]
-    if existing:
-        raise FileExistsError("Refusing to overwrite existing backup(s): " + ", ".join(existing))
+        pairs.append((src, dst))
 
-    reserved: list[Path] = []
-    results: list[dict] = []
+
+
+    results = []
+
+    temporary_files = []
+
     try:
-        for dst in destinations:
-            fd = os.open(str(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(fd)
-            reserved.append(dst)
 
-        for src, dst in zip(sources, destinations):
+        for src, dst in pairs:
+
+            fd, temp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(outdir))
+
+            os.close(fd)
+
+            temp = Path(temp_name)
+
+            temporary_files.append(temp)
+
             uri = src.resolve().as_uri() + "?mode=ro"
+
             with closing(sqlite3.connect(uri, uri=True, timeout=60)) as source_db:
-                with closing(sqlite3.connect(str(dst), timeout=60)) as target_db:
+
+                with closing(sqlite3.connect(str(temp), timeout=60)) as target_db:
+
                     source_db.backup(target_db)
+
                     check = target_db.execute("PRAGMA integrity_check").fetchone()[0]
+
                     if check != "ok":
+
                         raise RuntimeError(f"Integrity check failed for {src.name}: {check}")
-            results.append({"source": str(src), "destination": str(dst), "size": dst.stat().st_size})
+
+            results.append({"source": str(src), "destination": str(dst), "size": temp.stat().st_size, "nickname": nickname})
+
+
+
+        for result, temp in zip(results, temporary_files):
+
+            os.replace(str(temp), result["destination"])
+
+            result["size"] = Path(result["destination"]).stat().st_size
+
         return results
-    except Exception:
-        for dst in reserved:
-            for candidate in (dst, Path(str(dst) + "-wal"), Path(str(dst) + "-shm")):
+
+    finally:
+
+        for temp in temporary_files:
+
+            for candidate in (temp, Path(str(temp) + "-wal"), Path(str(temp) + "-shm")):
+
                 try:
+
                     candidate.unlink(missing_ok=True)
+
                 except OSError:
+
                     pass
-        raise
