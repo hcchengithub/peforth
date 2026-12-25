@@ -1046,14 +1046,12 @@ code (md)
         tmp_dir = Path.home() / fallback_name / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    # 產出 .md 檔供使用者取用 raw markdown
     md_path = tmp_dir / "rendered-output.md"
     md_path.write_text(text, encoding="utf-8")
 
-    # 產出含 Mermaid 與 GitHub 風格排版的 HTML 檔並直接開啟，確保 100% 渲染體驗
     html_path = tmp_dir / "rendered-output.html"
     escaped_pre = html.escape(text)
-    json_raw = json.dumps(text)
+    json_raw = json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
     page_title = "ChatLKK Rendered Output" if "chatlkk" in sys.argv[0].lower() else "peforth Rendered Output"
 
     html_content = f"""<!DOCTYPE html>
@@ -1061,55 +1059,59 @@ code (md)
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{page_title}</title>
+<title>{html.escape(page_title)}</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.8.1/github-markdown.min.css">
 <style>
-  body {{
-    box-sizing: border-box;
-    min-width: 200px;
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 45px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-  }}
-  @media (prefers-color-scheme: dark) {{
-    body {{ background-color: #0d1117; color: #c9d1d9; }}
-  }}
-  @media (max-width: 767px) {{
-    body {{ padding: 15px; }}
-  }}
-  .mermaid {{
-    display: flex;
-    justify-content: center;
-    background: transparent;
-    margin: 20px 0;
-  }}
+  body {{ box-sizing: border-box; min-width: 200px; max-width: 980px; margin: 0 auto; padding: 45px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }}
+  @media (prefers-color-scheme: dark) {{ body {{ background-color: #0d1117; color: #c9d1d9; }} }}
+  @media (max-width: 767px) {{ body {{ padding: 15px; }} }}
+  .mermaid {{ display: flex; justify-content: center; background: transparent; margin: 20px 0; }}
+  .md-toolbar {{ display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }}
+  .md-btn {{ font-size: 12px; padding: 4px 10px; border-radius: 6px;
+    border: 1px solid rgba(128, 128, 128, 0.35); background: transparent; color: inherit; cursor: pointer; opacity: 0.75; }}
+  .md-btn:hover {{ opacity: 1; }}
+  @media print {{ .md-toolbar {{ display: none; }} }}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
 </head>
 <body class="markdown-body">
+<div class="md-toolbar"><button class="md-btn" id="copy-md-btn" type="button">Copy Markdown</button></div>
 <div id="content"><pre style="white-space: pre-wrap;">{escaped_pre}</pre></div>
 <script>
+  const RAW_MARKDOWN = {json_raw};
+  document.getElementById('copy-md-btn').addEventListener('click', async function() {{
+    const btn = this;
+    try {{
+      if (navigator.clipboard && window.isSecureContext) {{
+        await navigator.clipboard.writeText(RAW_MARKDOWN);
+      }} else {{
+        const area = document.createElement('textarea');
+        area.value = RAW_MARKDOWN; area.setAttribute('readonly', '');
+        area.style.position = 'fixed'; area.style.opacity = '0';
+        document.body.appendChild(area); area.select();
+        const ok = document.execCommand('copy'); area.remove();
+        if (!ok) throw new Error('Copy command failed');
+      }}
+      btn.textContent = 'Copied!';
+      setTimeout(function() {{ btn.textContent = 'Copy Markdown'; }}, 1500);
+    }} catch (err) {{
+      btn.textContent = 'Copy failed';
+      setTimeout(function() {{ btn.textContent = 'Copy Markdown'; }}, 2000);
+      console.error('Markdown copy failed:', err);
+    }}
+  }});
   if (typeof marked !== 'undefined') {{
-    document.getElementById('content').innerHTML = marked.parse({json_raw});
-
-    // 將 marked 產出的 language-mermaid 轉為 mermaid 容器以供繪製
+    document.getElementById('content').innerHTML = marked.parse(RAW_MARKDOWN);
     document.querySelectorAll('pre code.language-mermaid').forEach(function(codeBlock) {{
-      var pre = codeBlock.parentNode;
-      var div = document.createElement('div');
-      div.className = 'mermaid';
-      div.textContent = codeBlock.textContent;
+      var pre = codeBlock.parentNode; var div = document.createElement('div');
+      div.className = 'mermaid'; div.textContent = codeBlock.textContent;
       pre.parentNode.replaceChild(div, pre);
     }});
-
     if (typeof mermaid !== 'undefined') {{
       var isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      mermaid.initialize({{
-        startOnLoad: false,
-        theme: isDark ? 'dark' : 'default',
-        securityLevel: 'loose'
-      }});
+      mermaid.initialize({{ startOnLoad: false, theme: isDark ? 'dark' : 'default', securityLevel: 'loose' }});
       mermaid.run();
     }}
   }}
@@ -1118,13 +1120,12 @@ code (md)
 </html>"""
 
     html_path.write_text(html_content, encoding="utf-8")
-
     try:
         if os.name == "nt":
             os.startfile(str(html_path))
         else:
             webbrowser.open(html_path.as_uri())
-        print(f"[md] 已輸出 Markdown 並以預設瀏覽器開啟 HTML 預覽: {html_path.name}")
+        print(f"[md] 已輸出 Markdown 並以預設瀏覽器開啟 HTML 預覽: {html_path}")
     except Exception as e:
         print(f"[md] 開啟瀏覽器預覽失敗: {e}")
 end-code
