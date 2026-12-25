@@ -177,6 +177,7 @@ code resume
         else:
             if task is vm.host.get('pending_ai_task'):
                 vm.host['pending_ai_task'] = None
+                vm.host.pop('pending_ai_pause', None)
             trusted = vm.host.get('trusted_ai_tasks')
             if trusted and task in trusted:
                 trusted.remove(task)

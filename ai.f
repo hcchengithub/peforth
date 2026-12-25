@@ -11,8 +11,9 @@ ai.install_security_guard(vm)
 \ --- 2. Task Approval & Management Words ---
 
 code trust-task
+    import ai
     tasks = vm.host.get('paused_tasks', [])
-    task = vm.host.get('pending_ai_task') or (tasks[-1] if tasks else None)
+    task = ai.get_paused_ai_task(vm) or (tasks[-1] if tasks else None)
     if task is None:
         raise KernelError('No pending AI task to trust')
     trusted = vm.host.setdefault('trusted_ai_tasks', set())
@@ -24,8 +25,9 @@ code trust-task
     last :: safe=True
 
 code trust-next
+    import ai
     tasks = vm.host.get('paused_tasks', [])
-    pending = vm.host.get('pending_ai_task') or (tasks[-1] if tasks else None)
+    pending = ai.get_paused_ai_task(vm) or (tasks[-1] if tasks else None)
     if pending is not None:
         raise KernelError(
             "Security: A task is currently paused for security review. "
@@ -39,12 +41,15 @@ code trust-next
     last :: safe=True
 
 code (cancel)
+    import ai
     tasks = vm.host.get('paused_tasks', [])
-    task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
+    task = ai.get_paused_ai_task(vm) or (tasks.pop() if tasks else None)
     if task:
         if task in tasks:
             tasks.remove(task)
-        vm.host['pending_ai_task'] = None
+        if vm.host.get('pending_ai_task') is task:
+            vm.host['pending_ai_task'] = None
+            vm.host.pop('pending_ai_pause', None)
         trusted = vm.host.get('trusted_ai_tasks')
         if trusted and task in trusted:
             trusted.remove(task)
@@ -57,12 +62,15 @@ code (cancel)
 last :: safe=True
 
 code cancel
+    import ai
     tasks = vm.host.get('paused_tasks', [])
-    task = vm.host.get('pending_ai_task') or (tasks.pop() if tasks else None)
+    task = ai.get_paused_ai_task(vm) or (tasks.pop() if tasks else None)
     if task:
         if task in tasks:
             tasks.remove(task)
-        vm.host['pending_ai_task'] = None
+        if vm.host.get('pending_ai_task') is task:
+            vm.host['pending_ai_task'] = None
+            vm.host.pop('pending_ai_pause', None)
         trusted = vm.host.get('trusted_ai_tasks')
         if trusted and task in trusted:
             trusted.remove(task)
@@ -299,13 +307,16 @@ code snip
     /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
     /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
     /// A trailing user prompt is removed by itself. Refuses Stateful or mounted read-only contexts.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code answer
     import ai
     import time
     if vm.host.get("in_ai_task"):
         raise KernelError("answer is a top-level conversation command and cannot run inside an AI tool task.")
+    ai.assert_no_pending_ai_task(vm, "answer")
     if vm.host.get("ai_active_session_id"):
         raise KernelError("answer: remote Stateful sessions are append-only here; create a local fork before re-answering.")
     if vm.host.get("ai_mounted_session_source"):
@@ -325,7 +336,9 @@ code answer
     // ( -- ) Ask AI to answer the last unanswered user item already in local Stateless context.
     /// Does not append an 'answer' or duplicate user message; a new assistant response and normal diagnostic turn are still recorded.
     /// Requires the local history to end in a readable user item. Stateful and mounted read-only sessions must first be forked.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 
 
@@ -858,6 +871,7 @@ code (ai-use)
     import urllib.parse
 
     choice = vm.pop()
+    ai.assert_no_pending_ai_task(vm, "ai-use")
     if isinstance(choice, str) and choice.isdigit():
         choice = int(choice)
 
@@ -945,7 +959,9 @@ code (ai-use)
     vm.host["ai_last_use_message"] = f"Using session {label}: {title} [{row['id']}]"
     end-code
     // ( session-number | session-ID -- ) Silently select a remote, local, or forked session from stack (for scripts/batch).
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code ai-use
     vm.push(vm.input.read() or "")
@@ -955,7 +971,9 @@ code ai-use
         print(msg)
     end-code
     // ( <id> -- ) Select a remote, local, or forked session by number or session ID from input stream, printing confirmation.
+    /// [session_mutator=True] Mutates mainstream AI session state via (ai-use); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code (ai-fork)
     import ai
@@ -967,7 +985,9 @@ code (ai-fork)
     vm.host["ai_last_fork_message"] = info["message"]
     end-code
     // ( [selector] -- ) Silently fork the active or specified session into a new pointer-only fork_<16-hex> branch (for scripts/batch).
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code ai-fork
     saved_itib = vm.input.itib
@@ -982,10 +1002,13 @@ code ai-fork
         print(msg)
     end-code
     // ( [<id>] -- ) Fork the active or specified session into a new pointer-only fork_<16-hex> branch, printing confirmation.
+    /// [session_mutator=True] Mutates mainstream AI session state via (ai-fork); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code ai-new
     import ai
+    ai.assert_no_pending_ai_task(vm, "ai-new")
     prev_id = vm.host.pop("ai_active_session_id", None) or vm.host.pop("ai_local_session_id", None)
     vm.host.pop("ai_local_session_id", None)
     vm.host.pop("ai_messages", None)
@@ -999,7 +1022,9 @@ code ai-new
     print("A fresh AI session will be created for this Forth process on its next request.")
     end-code
     // ( -- ) Clear this Forth process's selected AI session and return to local Stateless mode.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
+    last :: session_mutator=True
 
 code ai-promote
     import ai
@@ -1007,13 +1032,16 @@ code ai-promote
     end-code
     // ( -- ) Distill current local conversation, ask for confirmation, and promote to a new remote Agents API session.
     /// Cleans lookup/error noise from vm.host['ai_messages'], previews the distilled context, and creates a remote session on approval.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=False
+    last :: session_mutator=True
 
 code (ai-cleanup)
     import ai
     import urllib.parse
 
     raw_target = vm.pop()
+    ai.assert_no_pending_ai_task(vm, "ai-cleanup")
     items = list(raw_target) if isinstance(raw_target, (list, tuple, set)) else [raw_target]
     if not items:
         raise RuntimeError("(ai-cleanup) expects a session number, session ID, or non-empty list.")
@@ -1092,7 +1120,9 @@ code (ai-cleanup)
     vm.host.pop("ai_local_session_rows", None)
     end-code
     // ( target -- ) Permanently delete one or more remote or local AI sessions by number, ID, or list.
+    /// [session_mutator=True] Mutates mainstream AI session state (may delete the active session); individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=False
+    last :: session_mutator=True
 
 code (ai-cleanup-prompt)
     text = vm.pop()

@@ -481,6 +481,7 @@ belong to that Forth input.""", file=file)
             paused_tasks.remove(task)
         if vm.host.get("pending_ai_task") is task:
             vm.host["pending_ai_task"] = None
+            vm.host.pop("pending_ai_pause", None)
         trusted = vm.host.get("trusted_ai_tasks")
         if trusted and task in trusted:
             trusted.discard(task)

@@ -2173,6 +2173,138 @@ class _AITaskCancelledError(KernelError):
     """Raised when the user chooses 'Cancel this AI task' during security approval."""
 
 
+# --- Unified Human-Pause & Mainstream Session Lock ---
+
+def get_paused_ai_task(vm):
+    """Return the currently paused mainstream AI Task, cleaning stale finished entries.
+
+    A task holds the mainstream session lock only while its status is 'paused'.
+    Completed, aborted, or failed tasks are automatically cleared so stale
+    references can never permanently lock the session.
+    """
+    task = vm.host.get("pending_ai_task")
+    if task is None:
+        vm.host.pop("pending_ai_pause", None)
+        return None
+    status = getattr(task, "status", None)
+    if status == "paused":
+        return task
+    if status in ("done", "aborted", "failed"):
+        vm.host["pending_ai_task"] = None
+        vm.host.pop("pending_ai_pause", None)
+    return None
+
+
+def _format_pending_pause_guidance(vm, action_label: str) -> str:
+    """Build a consistent, reason-aware guidance message when mainstream session is locked."""
+    info = vm.host.get("pending_ai_pause") or {}
+    summary = info.get("summary") or "an AI task is paused awaiting your decision"
+    options_hint = info.get("options_hint") or "/resume, /cancel, or /steer <instruction>"
+    return (
+        f"[AI] Cannot run {action_label} while {summary}. "
+        f"Resolve the paused task first ({options_hint}), "
+        "or use aside: <question> for a read-only question."
+    )
+
+
+def assert_no_pending_ai_task(vm, action_label: str) -> None:
+    """Reject mainstream session turns or mutations while an AI task is paused."""
+    if get_paused_ai_task(vm) is not None:
+        raise KernelError(_format_pending_pause_guidance(vm, action_label))
+
+
+def _pause_for_human(
+    vm,
+    task,
+    *,
+    reason: str,
+    summary: str,
+    options_hint: str,
+    extra_host_state: dict | None = None,
+):
+    """Single cooperative suspension primitive for all AI human-in-the-loop pauses.
+
+    Guarantees:
+    1. Single-pending-task invariant: never allows nested pauses that would
+       overwrite or orphan an outer paused AI task.
+    2. Clean separation between 'actively executing inside an AI tool' (in_ai_task)
+       and 'suspended awaiting human decision' (pending_ai_task): active tool
+       execution state is saved and cleared during pause, and restored ONLY if
+       the task is resumed (never leaked to REPL commands, aside:, or /steer).
+    3. Automatic lock cleanup upon resume or cancellation (GeneratorExit).
+    """
+    existing = get_paused_ai_task(vm)
+    if existing is not None and existing is not task:
+        info = vm.host.get("pending_ai_pause") or {}
+        existing_summary = info.get("summary") or "another AI task is paused"
+        raise KernelError(
+            f"Cannot pause for {summary} while {existing_summary}. "
+            "Resolve the paused task first (/resume, /cancel, or /steer)."
+        )
+
+    saved_in_ai_task = vm.host.get("in_ai_task")
+    saved_base_depth = vm.host.get("ai_task_base_frame_depth")
+    saved_call_id = vm.host.get("ai_current_call_id")
+    saved_turn_id = vm.host.get("ai_current_turn_id")
+
+    vm.host["in_ai_task"] = None
+    vm.host.pop("ai_task_base_frame_depth", None)
+    vm.host.pop("ai_current_call_id", None)
+    vm.host["ai_current_turn_id"] = None
+
+    vm.host["pending_ai_task"] = task
+    vm.host["pending_ai_pause"] = {
+        "reason": reason,
+        "task": task,
+        "summary": summary,
+        "options_hint": options_hint,
+    }
+    extra_keys = []
+    if extra_host_state:
+        for key, value in extra_host_state.items():
+            vm.host[key] = value
+            extra_keys.append(key)
+
+    resumed = False
+    try:
+        yield vm.pause()
+        resumed = True
+    finally:
+        for key in extra_keys:
+            vm.host.pop(key, None)
+        if vm.host.get("pending_ai_task") is task:
+            vm.host["pending_ai_task"] = None
+        if (vm.host.get("pending_ai_pause") or {}).get("task") is task:
+            vm.host.pop("pending_ai_pause", None)
+        if resumed:
+            vm.host["in_ai_task"] = saved_in_ai_task
+            if saved_base_depth is not None:
+                vm.host["ai_task_base_frame_depth"] = saved_base_depth
+            if saved_call_id is not None:
+                vm.host["ai_current_call_id"] = saved_call_id
+            vm.host["ai_current_turn_id"] = saved_turn_id
+
+
+def _cleanup_turn_task_state(vm, *, owns_mainstream_lock: bool) -> None:
+    """Clear task-scoped trust and pending lock state when a mainstream turn ends.
+
+    Isolated turns (subagent, aside, one-shot isolated/image) do not own the
+    mainstream session lock and must never clear an outer paused task's state.
+    """
+    if not owns_mainstream_lock:
+        return
+    trusted_tasks = vm.host.get("trusted_ai_tasks")
+    if trusted_tasks is not None:
+        trusted_tasks.clear()
+    vm.host.pop("pre_trust_next_ai_task", None)
+    cur_task = vm._active[-1] if getattr(vm, "_active", None) else None
+    pending = vm.host.get("pending_ai_task")
+    if pending is not None and (cur_task is None or pending is cur_task):
+        vm.host["pending_ai_task"] = None
+        if (vm.host.get("pending_ai_pause") or {}).get("task") is pending:
+            vm.host.pop("pending_ai_pause", None)
+
+
 def _format_forth_proposal_header(purpose: str, source: str) -> str:
     return (
         f"\n{_ANSI_YELLOW_BOLD}[AI Proposes Forth Code]{_ANSI_RESET}\n"
@@ -2291,6 +2423,15 @@ def install_security_guard(vm):
                         "word": display_word,
                         "source": display_source,
                     }
+                    existing_paused = get_paused_ai_task(vm)
+                    if existing_paused is not None and existing_paused is not task:
+                        info = vm.host.get("pending_ai_pause") or {}
+                        existing_summary = info.get("summary") or "another AI task is paused"
+                        raise KernelError(
+                            f"Security: Word '{display_word}' requires approval, but {existing_summary}. "
+                            "Only safe read-only words can run while a mainstream AI task is paused."
+                        )
+
                     _log_event(vm, "approval_requested", turn_id=turn_id,
                                call_id=call_id, operation=name, payload=proposal)
 
@@ -2314,16 +2455,24 @@ def install_security_guard(vm):
                     saved_stdout = sys.stdout
                     if isinstance(saved_stdout, TeeOutput):
                         sys.stdout = saved_stdout.target
-                    vm.host["pending_security_review"] = {
-                        "word": display_word,
-                        "task": task,
-                    }
-                    vm.host["pending_ai_task"] = task
+                    resumed_pause = False
                     try:
-                        yield vm.pause()
+                        yield from _pause_for_human(
+                            vm,
+                            task,
+                            reason="security_review",
+                            summary=f"security review is pending for '{display_word}'",
+                            options_hint="/resume, /trust-task resume, /cancel, or /steer <instruction>",
+                            extra_host_state={
+                                "pending_security_review": {
+                                    "word": display_word,
+                                    "task": task,
+                                }
+                            },
+                        )
+                        resumed_pause = True
                     finally:
-                        vm.host.pop("pending_security_review", None)
-                        if isinstance(saved_stdout, TeeOutput) and not saved_stdout.closed:
+                        if resumed_pause and isinstance(saved_stdout, TeeOutput) and not saved_stdout.closed:
                             sys.stdout = saved_stdout
                     _log_event(vm, "approval_received", turn_id=turn_id,
                                call_id=call_id, operation=name, payload={"decision": "resume"})
@@ -3599,6 +3748,7 @@ def fork_session(selector=None, *, vm=None) -> dict:
 
     if vm is None or not hasattr(vm, "host"):
         raise RuntimeError("fork_session requires an active VM.")
+    assert_no_pending_ai_task(vm, "ai-fork")
 
     sel = selector
     if isinstance(sel, str):
@@ -4046,8 +4196,7 @@ def snip_ai_context(vm):
         raise RuntimeError("snip: remote Stateful history cannot be edited locally; create a local fork before snipping.")
     if vm.host.get("ai_mounted_session_source"):
         raise RuntimeError("snip: the active context comes from a mounted read-only database; create a local fork before snipping.")
-    if vm.host.get("pending_ai_task"):
-        raise RuntimeError("snip: an AI task is pending; resume or cancel it before editing conversation context.")
+    assert_no_pending_ai_task(vm, "snip")
     messages = vm.host.get("ai_messages")
     if not isinstance(messages, list) or len(messages) < 2:
         raise RuntimeError("snip: no conversation item to remove.")
@@ -5121,7 +5270,8 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                             sys.__stdout__.write(f"\n[Execution Error] {error_msg}\n")
                             sys.__stdout__.flush()
                         finally:
-                            sys.stdout = old_stdout
+                            if sys.stdout is tee:
+                                sys.stdout = old_stdout
                             if (
                                 stream_response
                                 and error_msg is None
@@ -5192,11 +5342,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
             streamer.close_box()
         except Exception:
             pass
-        trusted_tasks = vm.host.get("trusted_ai_tasks")
-        if trusted_tasks is not None:
-            trusted_tasks.clear()
-        vm.host.pop("pre_trust_next_ai_task", None)
-        vm.host["pending_ai_task"] = None
+        _cleanup_turn_task_state(vm, owns_mainstream_lock=not isolated_session)
         cancel_err = None if isinstance(e, GeneratorExit) else e
         _finish_turn(
             vm, turn_id,
@@ -5223,11 +5369,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
             vm.push(err_msg)
         return
 
-    trusted_tasks = vm.host.get("trusted_ai_tasks")
-    if trusted_tasks is not None:
-        trusted_tasks.clear()
-    vm.host.pop("pre_trust_next_ai_task", None)
-    vm.host["pending_ai_task"] = None
+    _cleanup_turn_task_state(vm, owns_mainstream_lock=not isolated_session)
 
     full_output = "".join(accumulated_full_text)
     streamer.close_box()
@@ -5245,6 +5387,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
 
 def promote_local_session(vm):
     """Distill current local in-memory messages, ask user for approval, and promote to a new remote Agents API session."""
+    assert_no_pending_ai_task(vm, "ai-promote")
     active_id = vm.host.get("ai_active_session_id")
     messages = vm.host.get("ai_messages") or []
     user_turns = [m for m in messages if isinstance(m, dict) and m.get("role") == "user"]
@@ -5333,11 +5476,18 @@ def ai_subagent_turn(vm, prompt, stream_response, *, options=None):
 def ai_turn(vm, prompt, stream_response):
     """Cooperative generator for one AI conversation turn.
 
-    Routes to Stateful OpenAI Agents API mode if vm.host['ai_active_session_id']
-    is set (unless ai_isolated_session_once is set), or defaults to Stateless
-    /chat/completions mode using vm.host['ai_messages'].
-    Automatically routes re-entrant calls inside an AI tool task (in_ai_task)
-    to ai_subagent_turn to prevent deadlocks and HTTP 409 Conflicts.
+    Single entry chokepoint for all mainstream conversation words (`ai:`, `AI:`,
+    model aliases like `gemini:`, `answer`, etc.) as well as read-only `aside:`
+    and one-shot isolated turns (`ai-image-*`).
+
+    Dispatch order:
+    1. Re-entrant calls inside an actively executing AI tool (`in_ai_task`)
+       route to `ai_subagent_turn` (prevents deadlocks / 409 Conflicts).
+    2. Read-only `aside` or one-shot `isolated_session` turns bypass both the
+       mainstream session lock and Data Stack Guard, and never mutate or unlock
+       an outer paused mainstream task.
+    3. Mainstream turns enforce the mainstream session lock first, then Data
+       Stack Guard, then route to Stateful or Stateless mode.
     """
     if vm.host.get("in_ai_task"):
         pending_opts = vm.host.pop("ai_pending_turn_options", None)
@@ -5345,37 +5495,49 @@ def ai_turn(vm, prompt, stream_response):
         return
 
     pending_opts = vm.host.pop("ai_pending_turn_options", None) or {}
+    is_aside = bool(pending_opts.get("aside"))
+    is_isolated_once = bool(vm.host.get("ai_isolated_session_once", False)) or bool(pending_opts.get("isolated_session"))
+    is_non_mainstream = is_aside or is_isolated_once
+
     reuse_last_user_message = bool(pending_opts.pop("reuse_last_user_message", False))
-    if reuse_last_user_message:
-        if vm.host.get("ai_active_session_id"):
-            raise RuntimeError("answer: remote Stateful sessions are append-only here; create a local fork before re-answering.")
-        if vm.host.get("ai_mounted_session_source"):
-            raise RuntimeError("answer: this context is mounted read-only; create a local fork before re-answering.")
-        _answer_user_index, prompt = _last_unanswered_user_message(vm)
-        pending_opts["reuse_last_user_message"] = True
     allow_dstack = bool(pending_opts.pop("with_dstack", False))
-    guard_task = vm._active[-1] if getattr(vm, "_active", None) else None
-    if vm.dstack and not allow_dstack and guard_task is not None:
-        # Chat mode expects an empty data stack. Suspend so the user can inspect
-        # it (.s), clear it (dropall), then `resume` or `cancel`.
-        sys.__stdout__.write(
-            f"\n{_ANSI_YELLOW_BOLD}[Data Stack Guard] Data stack is not empty ({len(vm.dstack)} item(s)). AI turn suspended.{_ANSI_RESET}\n"
-            f"{_ANSI_YELLOW}"
-            "  /.s                inspect the stack\n"
-            "  /dropall resume    clear the stack and continue  (not sure? type this)\n"
-            "  /resume            keep the stack and continue\n"
-            "  /cancel            abort this AI turn\n"
-            "  To pass the stack on purpose, ask with: /with-dstack ai: <your question>\n"
-            f"{_ANSI_RESET}"
-        )
-        sys.__stdout__.flush()
-        this_task = guard_task
-        vm.host["pending_ai_task"] = this_task
-        yield vm.pause()
-        if vm.host.get("pending_ai_task") is this_task:
-            vm.host["pending_ai_task"] = None
+
+    if not is_non_mainstream:
+        assert_no_pending_ai_task(vm, "a new AI turn")
+
+        if reuse_last_user_message:
+            if vm.host.get("ai_active_session_id"):
+                raise RuntimeError("answer: remote Stateful sessions are append-only here; create a local fork before re-answering.")
+            if vm.host.get("ai_mounted_session_source"):
+                raise RuntimeError("answer: this context is mounted read-only; create a local fork before re-answering.")
+            _answer_user_index, prompt = _last_unanswered_user_message(vm)
+            pending_opts["reuse_last_user_message"] = True
+
+        guard_task = vm._active[-1] if getattr(vm, "_active", None) else None
+        if vm.dstack and not allow_dstack and guard_task is not None:
+            # Chat mode expects an empty data stack. Suspend so the user can inspect
+            # it (.s), clear it (dropall), then `resume` or `cancel`.
+            sys.__stdout__.write(
+                f"\n{_ANSI_YELLOW_BOLD}[Data Stack Guard] Data stack is not empty ({len(vm.dstack)} item(s)). AI turn suspended.{_ANSI_RESET}\n"
+                f"{_ANSI_YELLOW}"
+                "  /.s                inspect the stack\n"
+                "  /dropall resume    clear the stack and continue  (not sure? type this)\n"
+                "  /resume            keep the stack and continue\n"
+                "  /cancel            abort this AI turn\n"
+                "  To pass the stack on purpose, ask with: /with-dstack ai: <your question>\n"
+                f"{_ANSI_RESET}"
+            )
+            sys.__stdout__.flush()
+            yield from _pause_for_human(
+                vm,
+                guard_task,
+                reason="data_stack_guard",
+                summary=f"Data Stack Guard suspended the turn ({len(vm.dstack)} item(s) on stack)",
+                options_hint="/.s, /dropall resume, /resume, or /cancel",
+            )
+
     active_session_id = vm.host.get("ai_active_session_id")
-    if active_session_id and pending_opts.get("aside"):
+    if active_session_id and is_aside:
         if not pending_opts.get("aside_messages"):
             try:
                 ctx = get_ai_session_context(vm, active_session_id)
@@ -5403,7 +5565,7 @@ def ai_turn(vm, prompt, stream_response):
         )
         return
 
-    if active_session_id and not vm.host.get("ai_isolated_session_once", False):
+    if active_session_id and not is_isolated_once:
         if pending_opts.get("model"):
             cand_prof = resolve_profile_override(
                 vm, get_active_stateless_profile(vm), model_spec=pending_opts["model"]
@@ -6221,7 +6383,8 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                             sys.__stdout__.write(f"\n[Execution Error] {error_msg}\n")
                             sys.__stdout__.flush()
                         finally:
-                            sys.stdout = old_stdout
+                            if sys.stdout is tee:
+                                sys.stdout = old_stdout
                             if (
                                 stream_response
                                 and error_msg is None
@@ -6299,12 +6462,10 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
             streamer.close_box()
         except Exception:
             pass
-        if not is_subagent:
-            trusted_tasks = vm.host.get("trusted_ai_tasks")
-            if trusted_tasks is not None:
-                trusted_tasks.clear()
-            vm.host.pop("pre_trust_next_ai_task", None)
-            vm.host["pending_ai_task"] = None
+        _cleanup_turn_task_state(
+            vm,
+            owns_mainstream_lock=not is_subagent and not aside_mode and not isolated_session,
+        )
         cancel_err = None if isinstance(e, GeneratorExit) else e
         _log_subagent_end(failed_error=cancel_err)
         _finish_turn(
@@ -6317,12 +6478,10 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
         raise
 
     # Clean up trusted task status once top-level turn is done
-    if not is_subagent:
-        trusted_tasks = vm.host.get("trusted_ai_tasks")
-        if trusted_tasks is not None:
-            trusted_tasks.clear()
-        vm.host.pop("pre_trust_next_ai_task", None)
-        vm.host["pending_ai_task"] = None
+    _cleanup_turn_task_state(
+        vm,
+        owns_mainstream_lock=not is_subagent and not aside_mode and not isolated_session,
+    )
 
     streamer.close_box()
     _log_subagent_end()

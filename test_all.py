@@ -2125,6 +2125,346 @@ class TestSecurityTaskApproval(unittest.TestCase):
         self.assertEqual(task.status, "done")
         self.assertIn("paused_op", self.vm.dstack)
 
+    def test_security_pause_clears_in_ai_task_blocks_mainstream_and_allows_aside_and_steer(self):
+        """Regression test for the w6:t2 incident:
+        1. Pausing for security review clears in_ai_task so REPL commands are never
+           misrouted as re-entrant subagents.
+        2. Mainstream turns (ai:, with-model ... ai:, etc.) are blocked while paused
+           without leaking one-shot modifiers or overwriting pending_ai_task.
+        3. aside: works during pause, sees the borrowed mainstream context including
+           the proposed tool call, does NOT become a subagent, and preserves the
+           paused task's lock & trust state.
+        4. steer: cancels the paused task and runs the redirected turn in mainstream.
+        """
+        import ai
+        import contextlib
+        from projectk import Task, KernelError
+
+        self.vm.define("risky_fiinote_probe", lambda v: v.push("should_not_run"), properties={"safe": False})
+
+        def _tool_stream(source_code):
+            class _S:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def close(self): pass
+                def __iter__(self):
+                    payload = {
+                        "choices": [{
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": "call_fiinote_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "peforth_run_forth",
+                                        "arguments": json.dumps({
+                                            "purpose": "probe fiinote",
+                                            "source": source_code,
+                                        }),
+                                    },
+                                }]
+                            },
+                            "finish_reason": "tool_calls",
+                        }]
+                    }
+                    yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+            return _S()
+
+        def _text_stream(text):
+            class _S:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def close(self): pass
+                def __iter__(self):
+                    yield f'data: {json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})}\n\n'.encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+            return _S()
+
+        recorded_calls = []
+        responses = iter([
+            _tool_stream("risky_fiinote_probe"),
+            _text_stream("Aside explanation of risky_fiinote_probe"),
+            _text_stream("Mainstream steered reply"),
+        ])
+
+        def fake_http(base_url, api_key, model, messages, active_tools, **kwargs):
+            recorded_calls.append({"model": model, "messages": list(messages)})
+            return next(responses)
+
+        cfg = {"logging": {"level": "off"}, "runtime": {}, "shells": {}, "integrations": {}}
+        with patch.object(ai, "load_app_config", return_value=cfg), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_http):
+            # 1. Mainstream turn pauses on unsafe word
+            with contextlib.redirect_stdout(io.StringIO()):
+                task1 = self.vm.dictate("ai: Install FiiNote")
+                self.vm.host.setdefault("paused_tasks", []).append(task1)
+
+            self.assertEqual(task1.status, "paused")
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+            self.assertIsNone(self.vm.host.get("in_ai_task"))
+            self.assertIsNotNone(self.vm.host.get("pending_security_review"))
+            self.assertEqual(len(recorded_calls), 1)
+
+            # 2. Another mainstream turn (including with-model) is blocked cleanly
+            with self.assertRaises(KernelError) as ctx_block:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.vm.dictate("with-model gpt-4o-mini ai: go on")
+            self.assertIn("security review", str(ctx_block.exception))
+            self.assertIn("aside:", str(ctx_block.exception))
+            self.assertEqual(len(recorded_calls), 1)
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+            self.assertNotIn("model", self.vm.host.get("ai_pending_turn_options") or {})
+
+            # 3. aside: works during security pause, sees proposed tool_calls, preserves lock
+            aside_out = io.StringIO()
+            main_msgs_before = len(self.vm.host.get("ai_messages") or [])
+            with contextlib.redirect_stdout(aside_out):
+                aside_task = self.vm.dictate("aside: What does risky_fiinote_probe do?")
+            self.assertEqual(aside_task.status, "done")
+            self.assertEqual(len(recorded_calls), 2)
+            # Must NOT have been hijacked to Subagent
+            self.assertNotIn("Subagent", aside_out.getvalue())
+            self.assertIn("Aside explanation", aside_out.getvalue())
+            # Borrowed context must include the original user prompt and tool proposal
+            aside_msgs = recorded_calls[1]["messages"]
+            self.assertTrue(any(m.get("role") == "user" and "Install FiiNote" in str(m.get("content")) for m in aside_msgs))
+            self.assertTrue(any(m.get("role") == "assistant" and m.get("tool_calls") for m in aside_msgs))
+            # Mainstream ai_messages and paused lock must remain completely untouched
+            self.assertEqual(len(self.vm.host.get("ai_messages") or []), main_msgs_before)
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+            self.assertIsNotNone(self.vm.host.get("pending_security_review"))
+
+            # 4. steer: cancels paused task1 and continues in mainstream (NOT Subagent)
+            steer_out = io.StringIO()
+            with contextlib.redirect_stdout(steer_out):
+                steer_task = self.vm.dictate("steer: Wait until I finish installing FiiNote")
+            self.assertEqual(task1.status, "aborted")
+            self.assertEqual(steer_task.status, "done")
+            self.assertEqual(len(recorded_calls), 3)
+            self.assertNotIn("Subagent", steer_out.getvalue())
+            self.assertIn("Mainstream steered reply", steer_out.getvalue())
+            self.assertIsNone(self.vm.host.get("pending_ai_task"))
+            self.assertIsNone(self.vm.host.get("in_ai_task"))
+            # Steered turn must be appended to mainstream ai_messages
+            self.assertTrue(any(
+                m.get("role") == "assistant" and "Mainstream steered reply" in str(m.get("content"))
+                for m in (self.vm.host.get("ai_messages") or [])
+            ))
+
+    def test_data_stack_guard_pause_blocks_mainstream_allows_aside_and_preserves_lock(self):
+        """While paused at Data Stack Guard, extra mainstream turns are blocked,
+        while aside: bypasses both the mainstream lock and Data Stack Guard and
+        preserves the paused task so /dropall resume still completes it."""
+        import ai
+        import contextlib
+        from projectk import KernelError
+
+        def _text_stream(text):
+            class _S:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def close(self): pass
+                def __iter__(self):
+                    yield f'data: {json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})}\n\n'.encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+            return _S()
+
+        calls = []
+        responses = iter([_text_stream("Aside reply"), _text_stream("Resumed reply")])
+
+        def fake_http(base_url, api_key, model, messages, active_tools, **kwargs):
+            calls.append(messages[-1].get("content"))
+            return next(responses)
+
+        cfg = {"logging": {"level": "off"}, "runtime": {}, "shells": {}, "integrations": {}}
+        with patch.object(ai, "load_app_config", return_value=cfg), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_http):
+            self.vm.push(999)
+            with patch.object(sys, "__stdout__", io.StringIO()), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                task1 = self.vm.dictate("ai: Main question")
+                self.vm.host.setdefault("paused_tasks", []).append(task1)
+
+            self.assertEqual(task1.status, "paused")
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+            self.assertEqual(len(calls), 0)
+
+            # Extra mainstream turn must be rejected
+            with self.assertRaises(KernelError) as ctx_block:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.vm.dictate("ai: Second question")
+            self.assertIn("Data Stack Guard", str(ctx_block.exception))
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+            self.assertEqual(len(calls), 0)
+
+            # aside: must NOT trigger Data Stack Guard and must NOT clear pending_ai_task
+            aside_out = io.StringIO()
+            with contextlib.redirect_stdout(aside_out):
+                aside_task = self.vm.dictate("aside: Quick side question")
+            self.assertEqual(aside_task.status, "done")
+            self.assertIn("Aside reply", aside_out.getvalue())
+            self.assertEqual(self.vm.dstack, [999])
+            self.assertIs(self.vm.host.get("pending_ai_task"), task1)
+
+            # Clearing stack and resuming finishes task1 cleanly
+            resume_out = io.StringIO()
+            with contextlib.redirect_stdout(resume_out):
+                self.vm.dictate("dropall resume")
+            self.assertEqual(task1.status, "done")
+            self.assertIn("Resumed reply", resume_out.getvalue())
+            self.assertEqual(self.vm.dstack, [])
+            self.assertIsNone(self.vm.host.get("pending_ai_task"))
+
+    def test_session_mutators_blocked_while_ai_task_paused(self):
+        """Mainstream session mutators (tagged session_mutator=True) must all carry
+        the property + doc comment and honor the mainstream session lock without
+        leaking stack arguments."""
+        import ai
+        import contextlib
+        from projectk import KernelError
+
+        expected_mutators = {
+            "snip", "answer", "(ai-use)", "ai-use",
+            "(ai-fork)", "ai-fork", "ai-new", "ai-promote", "(ai-cleanup)",
+        }
+        tagged = {
+            name for name, w in self.vm.words.items()
+            if getattr(w, "properties", {}).get("session_mutator") is True
+        }
+        self.assertEqual(tagged, expected_mutators)
+        for name in expected_mutators:
+            w = self.vm.tick(name)
+            self.assertIn("session_mutator=True", w.comment or "")
+
+        self.vm.push("leftover")
+        with patch.object(sys, "__stdout__", io.StringIO()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            task = self.vm.dictate("ai: Hold here")
+            self.vm.host.setdefault("paused_tasks", []).append(task)
+        self.assertEqual(task.status, "paused")
+
+        for cmd in (
+            "snip",
+            "answer",
+            "ai-new",
+            "ai-use local_deadbeef",
+            's" local_deadbeef" (ai-use)',
+            "ai-fork",
+            's" " (ai-fork)',
+            "ai-promote",
+            's" local_deadbeef" (ai-cleanup)',
+        ):
+            with self.subTest(cmd=cmd):
+                with self.assertRaises(KernelError) as ctx:
+                    self.vm.dictate(cmd)
+                self.assertIn("Data Stack Guard", str(ctx.exception))
+                self.assertEqual(self.vm.dstack, ["leftover"])
+                self.assertIs(self.vm.host.get("pending_ai_task"), task)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("cancel")
+        self.assertIsNone(self.vm.host.get("pending_ai_task"))
+
+    def test_aside_and_subagent_cannot_create_nested_security_pause(self):
+        """If an aside: or subagent: invoked while a mainstream task is paused tries
+        to execute an unsafe word, it must fail the tool call cleanly without
+        entering a nested pause or clobbering the outer paused task."""
+        import ai
+        import contextlib
+
+        executed = []
+        self.vm.define("outer_risky", lambda v: executed.append("outer"), properties={"safe": False})
+        self.vm.define("inner_risky", lambda v: executed.append("inner"), properties={"safe": False})
+
+        def _tool_stream(call_id, source_code):
+            class _S:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def close(self): pass
+                def __iter__(self):
+                    payload = {
+                        "choices": [{
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": 0,
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": "peforth_run_forth",
+                                        "arguments": json.dumps({
+                                            "purpose": "test nested",
+                                            "source": source_code,
+                                        }),
+                                    },
+                                }]
+                            },
+                            "finish_reason": "tool_calls",
+                        }]
+                    }
+                    yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+            return _S()
+
+        def _text_stream(text):
+            class _S:
+                status = 200
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def close(self): pass
+                def __iter__(self):
+                    yield f'data: {json.dumps({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]})}\n\n'.encode("utf-8")
+                    yield b"data: [DONE]\n\n"
+            return _S()
+
+        tool_results_seen = []
+        responses = iter([
+            _tool_stream("call_outer", "outer_risky"),
+            _tool_stream("call_inner", "inner_risky"),
+            _text_stream("Aside handled refusal"),
+            _text_stream("Outer completed after resume"),
+        ])
+
+        def fake_http(base_url, api_key, model, messages, active_tools, **kwargs):
+            for m in messages:
+                if m.get("role") == "tool" and m.get("tool_call_id") == "call_inner":
+                    tool_results_seen.append(m.get("content", ""))
+            return next(responses)
+
+        cfg = {"logging": {"level": "off"}, "runtime": {}, "shells": {}, "integrations": {}}
+        with patch.object(ai, "load_app_config", return_value=cfg), \
+             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key"}), \
+             patch.object(ai, "_http_chat_stream", side_effect=fake_http):
+            with contextlib.redirect_stdout(io.StringIO()):
+                outer_task = self.vm.dictate("ai: Run outer risky")
+                self.vm.host.setdefault("paused_tasks", []).append(outer_task)
+            self.assertEqual(outer_task.status, "paused")
+            self.assertIs(self.vm.host.get("pending_ai_task"), outer_task)
+
+            # Aside attempts unsafe inner_risky -> must NOT pause or run inner_risky
+            with contextlib.redirect_stdout(io.StringIO()):
+                aside_task = self.vm.dictate("aside: Try running inner_risky")
+            self.assertEqual(aside_task.status, "done")
+            self.assertEqual(executed, [])
+            self.assertTrue(tool_results_seen)
+            self.assertIn("Only safe read-only words can run", tool_results_seen[-1])
+            # Outer task lock must still be intact
+            self.assertIs(self.vm.host.get("pending_ai_task"), outer_task)
+            self.assertEqual((self.vm.host.get("pending_security_review") or {}).get("task"), outer_task)
+
+            # Outer task resumes and finishes normally
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.vm.dictate("resume")
+            self.assertEqual(outer_task.status, "done")
+            self.assertEqual(executed, ["outer"])
+            self.assertIsNone(self.vm.host.get("pending_ai_task"))
+
 class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
     """Verifies SQLite diagnostic logging, monitoring renderer, and watchdog supervision."""
 
