@@ -4326,6 +4326,91 @@ class TestPortableRuntimeBootstrap(unittest.TestCase):
         self.assertEqual(task.status, "done")
 
 
+class TestRuntimeUpdate(unittest.TestCase):
+    def test_sync_runtime_from_tracked_source_preserves_user_files_and_reports_orphans(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            source = root / "source"
+            runtime = root / "runtime"
+            source.mkdir()
+            runtime.mkdir()
+            (source / "auxiliary.f").write_text("new forth\n", encoding="utf-8")
+            (source / "ai.py").write_text("# local source edit\n", encoding="utf-8")
+            (source / "config.yaml").write_text("source setting\n", encoding="utf-8")
+            (source / "scratch.bak").write_text("do not deploy\n", encoding="utf-8")
+            (runtime / "auxiliary.f").write_text("old forth\n", encoding="utf-8")
+            (runtime / "config.yaml").write_text("user setting\n", encoding="utf-8")
+            (runtime / "obsolete.f").write_text("keep for safety\n", encoding="utf-8")
+
+            with patch.object(ai, "_git_tracked_files", return_value=["auxiliary.f", "ai.py", "config.yaml"]):
+                result = ai.sync_runtime_from_source(source, runtime)
+
+            self.assertEqual((runtime / "auxiliary.f").read_text(encoding="utf-8"), "new forth\n")
+            self.assertEqual((runtime / "ai.py").read_text(encoding="utf-8"), "# local source edit\n")
+            self.assertEqual((runtime / "config.yaml").read_text(encoding="utf-8"), "user setting\n")
+            self.assertFalse((runtime / "scratch.bak").exists())
+            self.assertTrue((runtime / "obsolete.f").exists())
+            self.assertEqual(set(result["updated"]), {"auxiliary.f", "ai.py"})
+            self.assertEqual(result["preserved"], ["config.yaml"])
+            self.assertEqual(result["orphan_candidates"], ["obsolete.f"])
+
+    def test_sync_runtime_requires_valid_git_repository(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "source"
+            runtime = Path(tmpdir) / "runtime"
+            source.mkdir()
+            runtime.mkdir()
+            with patch.object(ai, "_git_tracked_files", side_effect=RuntimeError("not a Git checkout")):
+                with self.assertRaisesRegex(RuntimeError, "not a Git checkout"):
+                    ai.sync_runtime_from_source(source, runtime)
+
+    def test_hot_reload_only_loads_whitelisted_forth_extension_files(self):
+        import ai
+        from unittest.mock import patch
+
+        class FakeVM:
+            def __init__(self):
+                self.loaded = []
+            def dictate(self, source):
+                self.loaded.append(source)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runtime = Path(tmpdir)
+            (runtime / "auxiliary.f").write_text("\\ test extension\n", encoding="utf-8")
+            (runtime / "base.f").write_text("\\ core\n", encoding="utf-8")
+            vm = FakeVM()
+            result = ai.reload_runtime_extensions(vm, runtime, ["auxiliary.f", "base.f", "ai.py"])
+
+        self.assertEqual(result["loaded"], [])
+        self.assertTrue(result["restart_required"])
+        self.assertEqual(result["restart_files"], ["ai.py", "auxiliary.f", "base.f"])
+        self.assertEqual(len(vm.loaded), 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            runtime = Path(tmpdir)
+            (runtime / "auxiliary.f").write_text("\\ test extension\n", encoding="utf-8")
+            vm = FakeVM()
+            result = ai.reload_runtime_extensions(vm, runtime, ["auxiliary.f"])
+        self.assertEqual(result["loaded"], ["auxiliary.f"])
+        self.assertFalse(result["restart_required"])
+        self.assertEqual(len(vm.loaded), 1)
+
+    def test_update_word_is_shared_and_reloadable_extensions_are_whitelisted(self):
+        source = (HERE / "peforth.f").read_text(encoding="utf-8")
+        self.assertIn("include ai.f", source)
+        ai_source = (HERE / "ai.f").read_text(encoding="utf-8")
+        self.assertIn("code update", ai_source)
+        self.assertIn("auxiliary.f", ai_source) if "auxiliary.f" in ai_source else self.assertIn("auxiliary.f", (HERE / "ai.py").read_text(encoding="utf-8"))
+        self.assertNotIn("include user.f", ai_source)
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        self.assertIn("update", vm.words)
+
+
 class TestRequiredProvidersYaml(unittest.TestCase):
     def test_get_providers_yaml_path_does_not_fallback_to_example(self):
         import ai

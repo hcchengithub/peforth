@@ -173,6 +173,89 @@ code system_info
     /// Includes cwd, source_path (PEFORTH_SOURCE_PATH repo checkout), runtime_path, runtime_latest, runtime_loaded, runtime_stale, python, venv, shells, wsl, and config (PEFORTH_*, OPENAI_*, HERDR_*).
     last :: safe=True
 
+
+\ --- 3.4 Local Source -> Runtime Update ---
+
+code update
+    import os
+    import re
+    from pathlib import Path
+    import ai
+
+    raw_args = vm.input.rest().strip()
+    args = raw_args.split()
+    if args:
+        raise KernelError("Usage: update  (updates runtime from local runtime.source_path; remote Git operations are never implicit)")
+
+    config = ai.load_app_config(vm)
+    runtime_cfg = config.get("runtime", {}) if isinstance(config, dict) else {}
+    configured = str(runtime_cfg.get("source_path") or "").strip()
+    if not configured:
+        raise KernelError("update: runtime.source_path is not configured in config.yaml.")
+    expanded = os.path.expanduser(os.path.expandvars(configured))
+    expanded = re.sub(r"%([^%]+)%", lambda m: os.environ.get(m.group(1), m.group(0)), expanded)
+    source_path = Path(expanded).resolve(strict=True)
+    runtime_dir = Path(vm.host.get("__file__dir__") or Path(ai.__file__).resolve().parent).resolve()
+
+    print("=" * 72)
+    print(" Update peforth from local source repository")
+    print("=" * 72)
+    print(f" Source Repo : {source_path}")
+    print(f" Runtime Dir : {runtime_dir}")
+    print(" Remote Git  : not contacted")
+    print("-" * 72)
+
+    sync = ai.sync_runtime_from_source(source_path, runtime_dir)
+    if sync["errors"]:
+        for error in sync["errors"]:
+            print(f" [!] Copy failed: {error}")
+        raise KernelError("update stopped: one or more files could not be synchronized; see errors above.")
+
+    if sync["updated"]:
+        print(f" Synchronized {len(sync['updated'])} tracked file(s):")
+        for item in sync["updated"][:30]:
+            print(f"   [UPDATED] {item}")
+        if len(sync["updated"]) > 30:
+            print(f"   ... and {len(sync['updated']) - 30} more")
+    else:
+        print(" Tracked source files are already synchronized.")
+    if sync["preserved"]:
+        print(" Preserved user-owned runtime files: " + ", ".join(sync["preserved"]))
+    if sync["orphan_candidates"]:
+        print(" Runtime-only / removed-from-source files were left untouched:")
+        for item in sync["orphan_candidates"][:20]:
+            print(f"   [KEPT] {item}")
+        if len(sync["orphan_candidates"]) > 20:
+            print(f"   ... and {len(sync['orphan_candidates']) - 20} more")
+
+    reload_result = ai.reload_runtime_extensions(vm, runtime_dir, sync["updated"])
+    if reload_result["restart_required"] and reload_result["python_changed"]:
+        print(" Python module change detected; skipped hot reload to avoid a mixed runtime.")
+    if reload_result["loaded"]:
+        print(" Hot-reloaded Forth extensions into this VM:")
+        for item in reload_result["loaded"]:
+            print(f"   [LOADED] {item}")
+    if reload_result["errors"]:
+        for error in reload_result["errors"]:
+            print(f" [!] Hot reload failed: {error}")
+    if reload_result["restart_required"]:
+        print(" [!] Restart required for these changes to fully take effect:")
+        for item in reload_result["restart_files"][:20]:
+            print(f"   [RESTART] {item}")
+        if reload_result["errors"]:
+            print("     A hot-reload error also requires restart/recovery; see above.")
+    else:
+        print(" [OK] This VM has loaded all changed supported Forth extensions.")
+    print(" Remote updates are intentionally separate; update never fetches or pulls GitHub.")
+    print("=" * 72)
+    end-code
+    // ( -- ) Synchronize the local Git-tracked source repository into this runtime, then hot-reload supported Forth extensions.
+    /// Includes uncommitted edits to tracked files. Never fetches/pulls, deletes runtime-only files, or overwrites runtime settings and user data.
+    /// Python changes and non-whitelisted startup/core files are reported as requiring restart.
+    /// Hot-reload whitelist: auxiliary.f, ai.f, herdr.f, office.f, repl.f.
+    last :: safe=False
+
+
 code run_pwsh
     import ai
     script = vm.pop()

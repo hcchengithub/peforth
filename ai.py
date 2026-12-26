@@ -887,6 +887,140 @@ def get_runtime_freshness(vm=None) -> dict:
     }
 
 
+
+def _git_tracked_files(source_path: str | Path) -> list[str]:
+    """Return repository-tracked files for deployment; never include untracked scratch files."""
+    source = Path(source_path).resolve()
+    result = subprocess.run(
+        ["git", "-C", str(source), "ls-files", "-z"],
+        capture_output=True, check=False, timeout=30,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(detail or f"Not a usable Git checkout: {source}")
+    return [item.decode("utf-8", errors="surrogateescape") for item in result.stdout.split(b"\0") if item]
+
+
+_UPDATE_IGNORED_DIRS = {
+    ".git", ".venv", "venv", "venvs", "__pycache__", ".pytest_cache",
+    "dist", "build", "tmp", "db", "backups", "node_modules",
+}
+_UPDATE_USER_FILES = {".env", "config.yaml", "providers.yaml", "user.f"}
+_UPDATE_RUNTIME_ONLY_DIRS = {"tmp", "db", "backups", "logs", "sessions"}
+_UPDATE_HOT_RELOAD_FORTH_FILES = {"auxiliary.f", "ai.f", "herdr.f", "office.f", "repl.f"}
+
+
+def _update_relative_path_is_excluded(relative: Path) -> bool:
+    parts = [part.casefold() for part in relative.parts]
+    if any(part in _UPDATE_IGNORED_DIRS or part in _UPDATE_RUNTIME_ONLY_DIRS for part in parts[:-1]):
+        return True
+    name = relative.name.casefold()
+    return (
+        name in {item.casefold() for item in _UPDATE_USER_FILES}
+        or name.endswith((".sqlite", ".sqlite3", ".db", ".bak", ".backup", ".log"))
+        or name.startswith(("rendered-output", ".env."))
+        or name.startswith("test_") or name.endswith("_test.py")
+    )
+
+
+def sync_runtime_from_source(source_path: str | Path, runtime_dir: str | Path) -> dict:
+    """Stage tracked source files, then deploy; preserve runtime data and never prune."""
+    source = Path(source_path).expanduser().resolve(strict=True)
+    runtime = Path(runtime_dir).expanduser().resolve()
+    if not source.is_dir():
+        raise RuntimeError(f"Source path is not a directory: {source}")
+    if source == runtime:
+        return {"updated": [], "unchanged": [], "preserved": [], "orphan_candidates": [], "errors": []}
+    tracked = _git_tracked_files(source)
+    user_files = {name.casefold() for name in _UPDATE_USER_FILES}
+    candidates, preserved = [], []
+    for raw in tracked:
+        relative = Path(raw)
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        if relative.name.casefold() in user_files:
+            if (runtime / relative).exists():
+                preserved.append(relative.as_posix())
+            continue
+        if not _update_relative_path_is_excluded(relative):
+            src = source / relative
+            if src.is_file():
+                candidates.append((relative, src))
+    updated, unchanged, errors, staged = [], [], [], []
+    tracked_relatives = {relative.as_posix() for relative, _ in candidates}
+    runtime.mkdir(parents=True, exist_ok=True)
+    try:
+        for relative, src in candidates:
+            dst = runtime / relative
+            try:
+                if dst.is_file() and src.read_bytes() == dst.read_bytes():
+                    unchanged.append(relative.as_posix())
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                temp = dst.with_name(dst.name + f".update-tmp-{os.getpid()}")
+                shutil.copy2(src, temp)
+                if temp.read_bytes() != src.read_bytes():
+                    raise OSError("staged copy verification failed")
+                staged.append((relative, temp, dst))
+            except Exception as exc:
+                errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
+        if errors:
+            return {"updated": [], "unchanged": sorted(unchanged), "preserved": sorted(preserved), "orphan_candidates": [], "errors": errors}
+        for relative, temp, dst in staged:
+            try:
+                os.replace(temp, dst)
+                updated.append(relative.as_posix())
+            except Exception as exc:
+                errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
+                break
+    finally:
+        for _, temp, _ in staged:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+    orphan_candidates = []
+    if runtime.is_dir():
+        for candidate in runtime.rglob("*"):
+            if not candidate.is_file() or _update_relative_path_is_excluded(candidate.relative_to(runtime)):
+                continue
+            relative_name = candidate.relative_to(runtime).as_posix()
+            if relative_name not in tracked_relatives:
+                orphan_candidates.append(relative_name)
+    return {
+        "updated": sorted(updated), "unchanged": sorted(unchanged),
+        "preserved": sorted(preserved), "orphan_candidates": sorted(orphan_candidates),
+        "errors": errors,
+    }
+
+
+def reload_runtime_extensions(vm, runtime_dir: str | Path, changed_paths: list[str]) -> dict:
+    """Reload approved Forth extensions only; Python changes require a process restart."""
+    runtime = Path(runtime_dir).resolve()
+    changed = {Path(item).as_posix() for item in changed_paths}
+    py_changed = sorted(item for item in changed if Path(item).suffix.casefold() == ".py")
+    if py_changed:
+        return {"loaded": [], "restart_required": True, "restart_files": sorted(changed), "python_changed": py_changed, "errors": []}
+    reloadable = sorted(
+        item for item in changed
+        if Path(item).name.casefold() in {name.casefold() for name in _UPDATE_HOT_RELOAD_FORTH_FILES}
+        and Path(item).suffix.casefold() == ".f"
+    )
+    restart_files = sorted(item for item in changed if item not in reloadable)
+    loaded, errors = [], []
+    for relative in reloadable:
+        path = runtime / Path(relative)
+        if not path.is_file():
+            errors.append(f"{relative}: missing after sync")
+            continue
+        try:
+            vm.dictate(path.read_text(encoding="utf-8"))
+            loaded.append(relative)
+        except Exception as exc:
+            errors.append(f"{relative}: {type(exc).__name__}: {exc}")
+    return {"loaded": loaded, "restart_required": bool(restart_files or errors), "restart_files": restart_files, "python_changed": py_changed, "errors": errors}
+
+
 def _safe_home_dir() -> Path:
     try:
         return Path.home()
