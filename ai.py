@@ -799,18 +799,22 @@ def _reported_source_path(runtime_path: Path, vm=None) -> str:
 
 
 def _latest_runtime_file_info(runtime_path: Path) -> dict | None:
-    """Return the newest .f/.py file under the runtime directory."""
+    """Return the newest runtime .f/.py file under the runtime directory (excluding tests and caches)."""
     try:
         root = Path(runtime_path).resolve()
     except OSError:
         return None
+    excluded_dirs = {".venv", "venvs", "__pycache__", ".git", ".pytest_cache", "tmp", "db", "backups"}
     newest = None
     try:
         for candidate in root.rglob("*"):
             if candidate.suffix.casefold() not in {".f", ".py"}:
                 continue
             parts = {p.casefold() for p in candidate.parts}
-            if ".venv" in parts or "venvs" in parts or "__pycache__" in parts or ".git" in parts:
+            if parts & excluded_dirs:
+                continue
+            name_cf = candidate.name.casefold()
+            if name_cf.startswith("test_") or name_cf.endswith("_test.py"):
                 continue
             try:
                 if not candidate.is_file():
@@ -830,6 +834,56 @@ def _latest_runtime_file_info(runtime_path: Path) -> dict | None:
     return {
         "file": relative,
         "modified": datetime.fromtimestamp(modified).strftime("%Y-%m-%d %H:%M:%S"),
+        "mtime": modified,
+    }
+
+
+_AI_MODULE_DIR = Path(__file__).resolve().parent
+_AI_MODULE_LOADED_AT = time.time()
+_AI_MODULE_LOADED_RUNTIME = _latest_runtime_file_info(_AI_MODULE_DIR)
+
+
+def get_runtime_freshness(vm=None) -> dict:
+    """Compare the runtime files loaded when this VM started against current files on disk."""
+    file_dir = vm.host.get("__file__dir__") if (vm is not None and hasattr(vm, "host")) else None
+    runtime_dir = Path(file_dir).resolve() if file_dir else Path(__file__).resolve().parent
+    disk_latest = _latest_runtime_file_info(runtime_dir)
+
+    loaded_latest = None
+    loaded_at = None
+    if vm is not None and hasattr(vm, "host"):
+        if "runtime_loaded_latest" not in vm.host:
+            if runtime_dir == _AI_MODULE_DIR and _AI_MODULE_LOADED_RUNTIME is not None:
+                vm.host["runtime_loaded_latest"] = dict(_AI_MODULE_LOADED_RUNTIME)
+                vm.host["runtime_loaded_at"] = _AI_MODULE_LOADED_AT
+            else:
+                vm.host["runtime_loaded_latest"] = dict(disk_latest) if disk_latest is not None else None
+                vm.host["runtime_loaded_at"] = time.time()
+        loaded_latest = vm.host.get("runtime_loaded_latest")
+        loaded_at = vm.host.get("runtime_loaded_at")
+    else:
+        if runtime_dir == _AI_MODULE_DIR:
+            loaded_latest = dict(_AI_MODULE_LOADED_RUNTIME) if _AI_MODULE_LOADED_RUNTIME is not None else None
+            loaded_at = _AI_MODULE_LOADED_AT
+        else:
+            loaded_latest = dict(disk_latest) if disk_latest is not None else None
+            loaded_at = time.time()
+
+    stale = False
+    if disk_latest is not None:
+        disk_mtime = disk_latest.get("mtime")
+        loaded_mtime = loaded_latest.get("mtime") if isinstance(loaded_latest, dict) else None
+        if isinstance(disk_mtime, (int, float)) and isinstance(loaded_mtime, (int, float)):
+            stale = disk_mtime > loaded_mtime + 1e-6
+        elif isinstance(disk_mtime, (int, float)) and isinstance(loaded_at, (int, float)):
+            stale = disk_mtime > loaded_at + 1e-6
+
+    return {
+        "loaded": loaded_latest,
+        "disk": disk_latest,
+        "loaded_at": datetime.fromtimestamp(loaded_at).strftime("%Y-%m-%d %H:%M:%S") if isinstance(loaded_at, (int, float)) else None,
+        "stale": stale,
+        "restart_required": stale,
     }
 
 
@@ -871,35 +925,35 @@ def _default_app_config() -> dict:
     }
 
 
-def _user_runtime_config_dir() -> Path:
+def _explicit_config_dir() -> Path | None:
     configured = os.environ.get("PEFORTH_CONFIG_DIR", "").strip()
-    if configured:
-        p = Path(_expand_env_vars(configured)).expanduser()
-        return p if p.is_absolute() else (Path.cwd() / p).resolve()
-    return _safe_home_dir() / ".peforth"
+    if not configured:
+        return None
+    p = Path(_expand_env_vars(configured)).expanduser()
+    return p if p.is_absolute() else (Path.cwd() / p).resolve()
+
+
+def _user_runtime_config_dir() -> Path:
+    return _explicit_config_dir() or (_safe_home_dir() / ".peforth")
 
 
 def get_config_yaml_path(vm=None) -> Path | None:
-    """Resolve config.yaml path. Explicit PEFORTH_CONFIG_DIR or ~/.peforth takes precedence over repo default."""
+    """Resolve config.yaml path. Explicit PEFORTH_CONFIG_DIR or ~/.peforth takes precedence over runtime/repo default; never reads CWD."""
     candidates = []
-    env_cfg_dir = os.environ.get("PEFORTH_CONFIG_DIR", "").strip()
-    if env_cfg_dir:
-        base = Path(_expand_env_vars(env_cfg_dir)).expanduser()
-        if not base.is_absolute():
-            base = (Path.cwd() / base).resolve()
-        candidates.extend([base / "config.yaml", base / "config.yml"])
+    env_cfg_dir = _explicit_config_dir()
+    if env_cfg_dir is not None:
+        candidates.extend([env_cfg_dir / "config.yaml", env_cfg_dir / "config.yml"])
     home_cfg = _safe_home_dir() / ".peforth"
     candidates.extend([home_cfg / "config.yaml", home_cfg / "config.yml"])
 
     file_dir = vm.host.get("__file__dir__") if (vm is not None and hasattr(vm, "host")) else None
-    candidates.extend([
-        Path.cwd() / "config.yaml",
-        Path.cwd() / "config.yml",
-        Path(file_dir).resolve() / "config.yaml" if file_dir else None,
-        Path(__file__).resolve().parent / "config.yaml",
-    ])
+    if file_dir:
+        resolved_file_dir = Path(file_dir).resolve()
+        candidates.extend([resolved_file_dir / "config.yaml", resolved_file_dir / "config.yml"])
+    pkg_dir = Path(__file__).resolve().parent
+    candidates.extend([pkg_dir / "config.yaml", pkg_dir / "config.yml"])
     for c in candidates:
-        if c and c.exists():
+        if c and c.is_file():
             return c
     return None
 
@@ -1046,6 +1100,8 @@ def detect_system_info(vm=None) -> dict:
         "session_db_path": str(_session_db_path()),
     }
 
+    freshness = get_runtime_freshness(vm)
+
     return {
         "os": os_name,
         "platform": sys.platform,
@@ -1055,7 +1111,10 @@ def detect_system_info(vm=None) -> dict:
         "cwd": os.getcwd(),
         "source_path": source_path,
         "runtime_path": runtime_path,
-        "runtime_latest": _latest_runtime_file_info(runtime_dir),
+        "runtime_latest": freshness["disk"],
+        "runtime_loaded": freshness["loaded"],
+        "runtime_stale": freshness["stale"],
+        "runtime_freshness": freshness,
         "python": {
             "version": sys.version.split()[0],
             "executable": sys.executable,
@@ -1075,19 +1134,25 @@ def detect_system_info(vm=None) -> dict:
 
 
 def load_dotenv(env_path=None):
-    """Load environment variables from .env file using only standard library."""
+    """Load environment variables from .env file using only standard library.
+
+    Precedence: PEFORTH_CONFIG_DIR -> ~/.peforth -> package/runtime directory.
+    Never reads an unrelated .env from Path.cwd().
+    """
     if env_path is None:
-        candidates = [
-            Path.cwd() / ".env",
-            Path(__file__).resolve().parent / ".env",
-            Path(__file__).resolve().parent.parent / ".env",
+        candidates = []
+        env_cfg_dir = _explicit_config_dir()
+        if env_cfg_dir is not None:
+            candidates.append(env_cfg_dir / ".env")
+        candidates.extend([
             _safe_home_dir() / ".peforth" / ".env",
-        ]
+            Path(__file__).resolve().parent / ".env",
+        ])
         for c in candidates:
-            if c.exists():
+            if c.is_file():
                 env_path = c
                 break
-    if env_path and os.path.exists(env_path):
+    if env_path and os.path.isfile(env_path):
         with open(env_path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -1130,38 +1195,45 @@ class ProvidersConfigError(RuntimeError):
 
 def format_missing_providers_yaml_message(vm=None) -> str:
     file_dir = vm.host.get("__file__dir__") if (vm is not None and hasattr(vm, "host")) else None
+    env_cfg_dir = _explicit_config_dir()
     example_candidates = [
-        Path.cwd() / "providers.yaml.example",
+        env_cfg_dir / "providers.yaml.example" if env_cfg_dir is not None else None,
+        _safe_home_dir() / ".peforth" / "providers.yaml.example",
         Path(file_dir).resolve() / "providers.yaml.example" if file_dir else None,
         Path(__file__).resolve().parent / "providers.yaml.example",
-        _safe_home_dir() / ".peforth" / "providers.yaml.example",
     ]
     example_path = next(
-        (c for c in example_candidates if c and c.exists()),
+        (c for c in example_candidates if c and c.is_file()),
         Path(__file__).resolve().parent / "providers.yaml.example",
     )
+    home_target = (env_cfg_dir or (_safe_home_dir() / ".peforth")) / "providers.yaml"
     target_path = (Path(file_dir).resolve() / "providers.yaml") if file_dir else (Path(__file__).resolve().parent / "providers.yaml")
-    home_target = _safe_home_dir() / ".peforth" / "providers.yaml"
     return (
         "[AI Config Error] Missing required 'providers.yaml' configuration file.\n"
         "No default provider fallback is used. Please create 'providers.yaml' from the example template:\n"
-        f"  1. Copy '{example_path}' to '{target_path}' (or '{home_target}').\n"
+        f"  1. Copy '{example_path}' to '{home_target}' (or '{target_path}').\n"
         "  2. Edit 'providers.yaml' to configure your stateful/stateless providers, models, and api_key_env names.\n"
         "  3. Ensure the corresponding API key(s) are set in your environment or .env file."
     )
 
 
 def get_providers_yaml_path(vm=None) -> Path | None:
+    """Resolve providers.yaml path. Explicit PEFORTH_CONFIG_DIR or ~/.peforth takes precedence over runtime/repo default; never reads CWD."""
+    candidates = []
+    env_cfg_dir = _explicit_config_dir()
+    if env_cfg_dir is not None:
+        candidates.extend([env_cfg_dir / "providers.yaml", env_cfg_dir / "providers.yml"])
+    home_cfg = _safe_home_dir() / ".peforth"
+    candidates.extend([home_cfg / "providers.yaml", home_cfg / "providers.yml"])
+
     file_dir = vm.host.get("__file__dir__") if (vm is not None and hasattr(vm, "host")) else None
-    candidates = [
-        Path.cwd() / "providers.yaml",
-        Path.cwd() / "providers.yml",
-        Path(file_dir).resolve() / "providers.yaml" if file_dir else None,
-        Path(__file__).resolve().parent / "providers.yaml",
-        _safe_home_dir() / ".peforth" / "providers.yaml",
-    ]
+    if file_dir:
+        resolved_file_dir = Path(file_dir).resolve()
+        candidates.extend([resolved_file_dir / "providers.yaml", resolved_file_dir / "providers.yml"])
+    pkg_dir = Path(__file__).resolve().parent
+    candidates.extend([pkg_dir / "providers.yaml", pkg_dir / "providers.yml"])
     for c in candidates:
-        if c and c.exists():
+        if c and c.is_file():
             return c
     return None
 

@@ -4337,10 +4337,127 @@ class TestRequiredProvidersYaml(unittest.TestCase):
             (tmp_path / "providers.yaml.example").write_text("stateful:\n  provider: OpenAI\n", encoding="utf-8")
             vm = VM({"headless": True, "__file__dir__": str(tmp_path)})
             fake_ai_file = str(tmp_path / "ai.py")
-            with patch.object(Path, "cwd", return_value=tmp_path), \
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": ""}, clear=False), \
+                 patch.object(Path, "cwd", return_value=tmp_path), \
                  patch.object(ai, "__file__", fake_ai_file), \
                  patch.object(ai, "_safe_home_dir", return_value=tmp_path / "home"):
                 self.assertIsNone(ai.get_providers_yaml_path(vm))
+
+    def test_config_providers_and_dotenv_ignore_foreign_cwd_and_prefer_runtime_dir(self):
+        import ai
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            foreign_cwd = root / ".chatlkk"
+            home_dir = root / "home"
+            peforth_home = home_dir / ".peforth"
+            explicit_dir = root / "custom_cfg"
+            pkg_dir = root / "pkg"
+            for d in (foreign_cwd, peforth_home, explicit_dir, pkg_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            # Foreign CWD contains another app's incompatible providers.yaml, config.yaml, and .env
+            (foreign_cwd / "providers.yaml").write_text("default_profile: chatlkk\nprofiles: {}\n", encoding="utf-8")
+            (foreign_cwd / "config.yaml").write_text("logging:\n  level: disabled\n", encoding="utf-8")
+            (foreign_cwd / ".env").write_text("PEFORTH_TEST_SECRET=from_foreign_cwd\n", encoding="utf-8")
+
+            # Canonical ~/.peforth contains peforth's own files
+            (peforth_home / "providers.yaml").write_text("stateless:\n  profiles: {}\n", encoding="utf-8")
+            (peforth_home / "config.yaml").write_text("logging:\n  level: normal\n", encoding="utf-8")
+            (peforth_home / ".env").write_text("PEFORTH_TEST_SECRET=from_peforth_home\n", encoding="utf-8")
+
+            # Explicit PEFORTH_CONFIG_DIR overrides ~/.peforth
+            (explicit_dir / "providers.yaml").write_text("stateless:\n  profiles: {}\n", encoding="utf-8")
+            (explicit_dir / "config.yaml").write_text("logging:\n  level: verbose\n", encoding="utf-8")
+            (explicit_dir / ".env").write_text("PEFORTH_TEST_SECRET=from_explicit_dir\n", encoding="utf-8")
+
+            vm = VM({"headless": True, "__file__dir__": str(pkg_dir)})
+            fake_ai_file = str(pkg_dir / "ai.py")
+
+            # 1. Without PEFORTH_CONFIG_DIR, ~/.peforth wins over foreign CWD
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch.object(Path, "cwd", return_value=foreign_cwd), \
+                 patch.object(ai, "__file__", fake_ai_file), \
+                 patch.object(ai, "_safe_home_dir", return_value=home_dir):
+                self.assertEqual(ai.get_providers_yaml_path(vm), peforth_home / "providers.yaml")
+                self.assertEqual(ai.get_config_yaml_path(vm), peforth_home / "config.yaml")
+                ai.load_dotenv()
+                self.assertEqual(os.environ.get("PEFORTH_TEST_SECRET"), "from_peforth_home")
+
+            # 2. With PEFORTH_CONFIG_DIR set, explicit dir wins over ~/.peforth and foreign CWD
+            with patch.dict(os.environ, {"PEFORTH_CONFIG_DIR": str(explicit_dir)}, clear=True), \
+                 patch.object(Path, "cwd", return_value=foreign_cwd), \
+                 patch.object(ai, "__file__", fake_ai_file), \
+                 patch.object(ai, "_safe_home_dir", return_value=home_dir):
+                self.assertEqual(ai.get_providers_yaml_path(vm), explicit_dir / "providers.yaml")
+                self.assertEqual(ai.get_config_yaml_path(vm), explicit_dir / "config.yaml")
+                ai.load_dotenv()
+                self.assertEqual(os.environ.get("PEFORTH_TEST_SECRET"), "from_explicit_dir")
+
+            # 3. Even if ~/.peforth and pkg_dir lack the files, foreign CWD is NOT accidentally loaded
+            empty_home = root / "empty_home"
+            empty_home.mkdir()
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch.object(Path, "cwd", return_value=foreign_cwd), \
+                 patch.object(ai, "__file__", fake_ai_file), \
+                 patch.object(ai, "_safe_home_dir", return_value=empty_home):
+                self.assertIsNone(ai.get_providers_yaml_path(vm))
+                self.assertIsNone(ai.get_config_yaml_path(vm))
+                ai.load_dotenv()
+                self.assertIsNone(os.environ.get("PEFORTH_TEST_SECRET"))
+
+    def test_runtime_freshness_excludes_tests_and_detects_stale_vm(self):
+        import ai
+        import contextlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rt = Path(tmpdir)
+            ai_file = rt / "ai.py"
+            test_file = rt / "test_all.py"
+            ai_file.write_text("# runtime\n", encoding="utf-8")
+            test_file.write_text("# tests\n", encoding="utf-8")
+            os.utime(ai_file, (1700000000, 1700000000))
+            os.utime(test_file, (1700009999, 1700009999))
+
+            # _latest_runtime_file_info ignores test_*.py even if it is newer
+            latest = ai._latest_runtime_file_info(rt)
+            self.assertIsNotNone(latest)
+            self.assertEqual(latest["file"], "ai.py")
+            self.assertAlmostEqual(latest["mtime"], 1700000000, delta=1)
+
+            vm = VM({"headless": True, "__file__dir__": str(rt)})
+            vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+            vm.dictate((HERE / "base.f").read_text(encoding="utf-8"))
+
+            # Initial snapshot is fresh
+            info1 = ai.detect_system_info(vm)
+            self.assertFalse(info1["runtime_stale"])
+            self.assertEqual(info1["runtime_loaded"]["file"], "ai.py")
+
+            buf_fresh = io.StringIO()
+            with contextlib.redirect_stdout(buf_fresh):
+                vm.dictate("(greeting-banner)")
+            self.assertIn("Runtime modified:", buf_fresh.getvalue())
+            self.assertNotIn("STALE", buf_fresh.getvalue())
+
+            # Updating a runtime file on disk after VM load marks VM as stale
+            os.utime(ai_file, (1700005000, 1700005000))
+            info2 = ai.detect_system_info(vm)
+            self.assertTrue(info2["runtime_stale"])
+            self.assertTrue(info2["runtime_freshness"]["restart_required"])
+            self.assertEqual(info2["runtime_loaded"]["mtime"], info1["runtime_loaded"]["mtime"])
+            self.assertAlmostEqual(info2["runtime_latest"]["mtime"], 1700005000, delta=1)
+
+            buf_stale = io.StringIO()
+            with contextlib.redirect_stdout(buf_stale):
+                vm.dictate("(greeting-banner)")
+            stale_out = buf_stale.getvalue()
+            self.assertIn("Runtime loaded:", stale_out)
+            self.assertIn("STALE: disk updated", stale_out)
+            self.assertIn("restart required", stale_out)
 
     def test_missing_providers_yaml_raises_and_guides_from_example(self):
         import ai

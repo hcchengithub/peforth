@@ -1456,18 +1456,30 @@ code (greeting-banner)
     except Exception:
         print("\np e f o r t h   v 2")
 
-    runtime_modified = None
+    runtime_loaded_modified = None
+    runtime_disk_modified = None
+    runtime_disk_file = None
+    runtime_stale = False
     ver = "unknown"
     try:
         import ai
         ver = ai.get_version()
-        runtime_latest = (ai.detect_system_info(vm).get("runtime_latest") or {})
-        runtime_modified = runtime_latest.get("modified")
+        freshness = ai.get_runtime_freshness(vm)
+        loaded_info = freshness.get("loaded") or {}
+        disk_info = freshness.get("disk") or {}
+        runtime_loaded_modified = loaded_info.get("modified") or disk_info.get("modified")
+        runtime_disk_modified = disk_info.get("modified")
+        runtime_disk_file = disk_info.get("file")
+        runtime_stale = bool(freshness.get("stale"))
     except Exception:
         pass
 
-    if isinstance(runtime_modified, str) and runtime_modified:
-        print(f"{ver} - Runtime modified: {runtime_modified}")
+    if isinstance(runtime_loaded_modified, str) and runtime_loaded_modified:
+        if runtime_stale and isinstance(runtime_disk_modified, str) and runtime_disk_modified:
+            file_note = f" ({runtime_disk_file})" if runtime_disk_file else ""
+            print(f"{ver} - Runtime loaded: {runtime_loaded_modified} [STALE: disk updated {runtime_disk_modified}{file_note} — restart required]")
+        else:
+            print(f"{ver} - Runtime modified: {runtime_loaded_modified}")
     else:
         print(f"{ver}")
 
