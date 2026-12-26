@@ -810,8 +810,8 @@ def _latest_runtime_file_info(runtime_path: Path) -> dict | None:
         for candidate in root.rglob("*"):
             if candidate.suffix.casefold() not in {".f", ".py"}:
                 continue
-            parts = {p.casefold() for p in candidate.parts}
-            if parts & excluded_dirs:
+            rel_parts = {p.casefold() for p in candidate.relative_to(root).parts[:-1]}
+            if rel_parts & excluded_dirs:
                 continue
             name_cf = candidate.name.casefold()
             if name_cf.startswith("test_") or name_cf.endswith("_test.py"):

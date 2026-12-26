@@ -4502,19 +4502,17 @@ class TestRequiredProvidersYaml(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             rt = Path(tmpdir)
-            runtime_dir = rt / "runtime"
-            runtime_dir.mkdir()
-            ai_file = runtime_dir / "ai.py"
+            ai_file = rt / "ai.py"
             test_file = rt / "test_all.py"
             ai_file.write_text("# runtime\n", encoding="utf-8")
             test_file.write_text("# tests\n", encoding="utf-8")
             os.utime(ai_file, (1700000000, 1700000000))
             os.utime(test_file, (1700009999, 1700009999))
 
-            # _latest_runtime_file_info ignores test_*.py even if it is newer.
+            # _latest_runtime_file_info ignores test_*.py even if it is newer
             latest = ai._latest_runtime_file_info(rt)
             self.assertIsNotNone(latest)
-            self.assertEqual(latest["file"], "runtime/ai.py")
+            self.assertEqual(latest["file"], "ai.py")
             self.assertAlmostEqual(latest["mtime"], 1700000000, delta=1)
 
             vm = VM({"headless": True, "__file__dir__": str(rt)})
@@ -4524,7 +4522,7 @@ class TestRequiredProvidersYaml(unittest.TestCase):
             # Initial snapshot is fresh
             info1 = ai.detect_system_info(vm)
             self.assertFalse(info1["runtime_stale"])
-            self.assertEqual(info1["runtime_loaded"]["file"], "runtime/ai.py")
+            self.assertEqual(info1["runtime_loaded"]["file"], "ai.py")
 
             buf_fresh = io.StringIO()
             with contextlib.redirect_stdout(buf_fresh):
