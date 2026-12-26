@@ -529,7 +529,8 @@ class TestSafePropertyAudit(unittest.TestCase):
             "(ai-fork)",
             "ai-fork",
             "ai-new",
-            "ai-search",
+            "(ai-search)",
+            "ai-search:",
             "cancel",
             "(ai-context)",
             "ai-context",
@@ -3306,13 +3307,14 @@ class TestSessionStoreAndSync(unittest.TestCase):
         self.assertEqual(exported_ctx["session_id"], "sess_export_12345678")
         self.assertEqual(exported_ctx["items"], raw_items)
 
-        search_out = io.StringIO()
-        with contextlib.redirect_stdout(search_out):
-            self.vm.dictate("ai-search 特別標籤")
-        rendered_search = search_out.getvalue()
-        self.assertIn("Matched 1 local session(s)", rendered_search)
-        self.assertIn("sess_export_12345678", rendered_search)
-        self.assertIn("請備份這個特別標籤", rendered_search)
+        # The old print-only ai-search word was removed. Exercise the replacement
+        # low-level primitive directly; it returns structured records on the stack.
+        self.vm.push({"query": "特別標籤", "scope": "stateful"})
+        self.vm.dictate("(ai-search)")
+        search_rows = self.vm.pop()
+        self.assertEqual(len(search_rows), 1)
+        self.assertEqual(search_rows[0]["session_id"], "sess_export_12345678")
+        self.assertTrue(any("請備份這個特別標籤" in text for text in search_rows[0]["matches"]))
 
     def test_peforth_search_sessions_direct_tool_runs_without_approval(self):
         import ai
@@ -4500,17 +4502,19 @@ class TestRequiredProvidersYaml(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             rt = Path(tmpdir)
-            ai_file = rt / "ai.py"
+            runtime_dir = rt / "runtime"
+            runtime_dir.mkdir()
+            ai_file = runtime_dir / "ai.py"
             test_file = rt / "test_all.py"
             ai_file.write_text("# runtime\n", encoding="utf-8")
             test_file.write_text("# tests\n", encoding="utf-8")
             os.utime(ai_file, (1700000000, 1700000000))
             os.utime(test_file, (1700009999, 1700009999))
 
-            # _latest_runtime_file_info ignores test_*.py even if it is newer
+            # _latest_runtime_file_info ignores test_*.py even if it is newer.
             latest = ai._latest_runtime_file_info(rt)
             self.assertIsNotNone(latest)
-            self.assertEqual(latest["file"], "ai.py")
+            self.assertEqual(latest["file"], "runtime/ai.py")
             self.assertAlmostEqual(latest["mtime"], 1700000000, delta=1)
 
             vm = VM({"headless": True, "__file__dir__": str(rt)})
@@ -4520,7 +4524,7 @@ class TestRequiredProvidersYaml(unittest.TestCase):
             # Initial snapshot is fresh
             info1 = ai.detect_system_info(vm)
             self.assertFalse(info1["runtime_stale"])
-            self.assertEqual(info1["runtime_loaded"]["file"], "ai.py")
+            self.assertEqual(info1["runtime_loaded"]["file"], "runtime/ai.py")
 
             buf_fresh = io.StringIO()
             with contextlib.redirect_stdout(buf_fresh):
