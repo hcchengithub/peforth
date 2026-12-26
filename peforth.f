@@ -4,6 +4,7 @@
 include base.f
 include auxiliary.f
 include ai.f
+include ai2.f
 include herdr.f
 include office.f
 include repl.f

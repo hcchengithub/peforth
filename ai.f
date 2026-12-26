@@ -1238,36 +1238,7 @@ code (ai-cleanup-prompt)
 ' ai-cleanup: :: nokia2_after_seconds=30
 last :: safe=True
 
-code ai-search
-    import ai
 
-    if vm.dstack and isinstance(vm.peek(), str):
-        query = vm.pop().strip()
-    elif vm.input is not None and vm.input.remaining.strip():
-        query = (
-            vm.input.read(until=chr(10))
-            if chr(10) in vm.input.remaining
-            else vm.input.rest()
-        ).strip()
-    else:
-        raise RuntimeError("ai-search expects a search query string.")
-    if not query:
-        raise RuntimeError("ai-search expects a non-empty search query.")
-    results = ai.search_local_sessions(query)
-    if not results:
-        print(f"No local sessions matched {query!r}.")
-    else:
-        print(f"Matched {len(results)} local session(s) for {query!r}:")
-        for index, row in enumerate(results, 1):
-            session_id = row.get("id") or row.get("session_id") or ""
-            title = row.get("description") or "(untitled)"
-            deleted_tag = " [remote-deleted]" if row.get("remote_deleted") else ""
-            print(f"{index:>3}. {title} [{session_id}]{deleted_tag}")
-            for snippet in row.get("matches") or []:
-                print(f"     {snippet}")
-    end-code
-    // ( "query" | <query> -- ) Search session descriptions and item contents in the local SQLite mirror.
-    last :: safe=True
 
 
 code (ai-context)
