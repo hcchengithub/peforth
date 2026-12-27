@@ -314,15 +314,13 @@ code (herdr-prompt)
         "and summarize the observed state or result.\n\n"
         f"Request:\n{text.strip()}"
     )
-    end-code
+    end-code last :: safe=True
     // ( str -- prompt ) Build an isolated sub-agent prompt for a Herdr natural-language request.
-last :: safe=True
 
 : (herdr) ( str -- response )
     (herdr-prompt) none swap false (subagent)
-    ;
+    ; last :: safe=True
     // ( str -- response ) Execute a Herdr natural-language request via an isolated sub-agent and return its response.
-last :: safe=True
 
 : herdr:
     "" word (herdr-prompt)
@@ -333,12 +331,7 @@ last :: safe=True
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-    // ( <request> -- ) Stream a natural-language Herdr request via an isolated sub-agent using herdr.f words.
-' herdr: :: nokia2_after_seconds=30
-last :: safe=True
+	last :: safe=True
+	last :: nokia2_after_seconds=30
 
-: HERDR:
-    "" word (herdr-prompt) none swap true (subagent) nokia2
-    ; immediate
-    // ( <request> -- ) Stream a natural-language Herdr request via an isolated sub-agent and always play nokia2 chime.
-last :: safe=True
+    // ( <request> -- ) Stream a natural-language Herdr request via an isolated sub-agent using herdr.f words.

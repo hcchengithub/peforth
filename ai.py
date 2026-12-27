@@ -1818,7 +1818,7 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
                 f"Guidance:\n"
                 f"  1. To switch models within this Stateful session, choose an {cur_provider} Agents API compatible model (e.g. '/model {cur_provider} gpt-6.1-terra').\n"
                 f"  2. For a one-shot task using '{req_provider} | {req_model}' without leaving Stateful mode, use:\n"
-                f"     /with-model {matched_key} subagent: <prompt>\n"
+                f"     with-model {matched_key} subagent: <prompt>\n"
                 f"  3. To exit Stateful mode and return to local Stateless mode first, run:\n"
                 f"     /ai-new\n"
                 f"     and then switch provider again."
@@ -1861,8 +1861,8 @@ def apply_stateless_provider(vm, spec: str, reasoning: str = None) -> tuple[bool
 
 
 _RESERVED_AI_ALIAS_WORDS = frozenset({
-    "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
-    "herdr:", "HERDR:", "ai-cleanup:", "py:", "py::",
+    "ai:", "AI:", "aside:", "subagent:",
+    "herdr:", "ai-cleanup:", "py:", "py::",
 })
 
 
@@ -4565,7 +4565,7 @@ def resolve_profile_override(vm, base_profile: dict, model_spec: str = None, rea
 
 
 _WITH_FOLLOWERS = {
-    "ai:", "AI:", "subagent:", "SUBAGENT:", "(ai)", "(subagent)",
+    "ai:", "AI:", "subagent:", "(ai)", "(subagent)",
     "with-model", "with-reasoning", "with-instruction", "with-tools",
 }
 

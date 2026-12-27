@@ -361,9 +361,9 @@ code (ai-monotonic-time)
     import time
     vm.push(time.monotonic())
     end-code
+    last :: safe=True
     // ( -- timestamp ) Push monotonic clock in fractional seconds.
     /// Used for turn elapsed time measurement and nokia2 threshold notification.
-    last :: safe=True
 
 code (ai)
     import ai
@@ -375,24 +375,10 @@ code (ai)
         raise KernelError("(ai) expects a boolean stream flag on stack")
     yield from ai.ai_turn(vm, prompt, stream_response)
     end-code
+	last :: safe=True
     // ( prompt stream? -- [response] ) Core AI turn generator.
     /// Send prompt to AI assistant. If stream? is True, stream reply to stdout.
     /// If stream? is False, push the full reply string onto the data stack.
-last :: safe=True
-
-code snip
-    import ai
-    result = ai.snip_ai_context(vm)
-    roles = ", ".join(result["removed_roles"])
-    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}); diagnostics were not deleted.")
-    end-code
-    // ( -- ) Remove the last logical item from the current local Stateless conversation context.
-    /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
-    /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
-    /// A trailing user prompt is removed by itself. Refuses Stateful or mounted read-only contexts.
-    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
-    last :: safe=True
-    last :: session_mutator=True
 
 code answer
     import ai
@@ -416,12 +402,12 @@ code answer
     if elapsed > getattr(answer_word, "nokia2_after_seconds", 30):
         yield from vm.call(vm.tick("nokia2"))
     end-code
+    last :: safe=True
+    last :: session_mutator=True
     // ( -- ) Ask AI to answer the last unanswered user item already in local Stateless context.
     /// Does not append an 'answer' or duplicate user message; a new assistant response and normal diagnostic turn are still recorded.
     /// Requires the local history to end in a readable user item. Stateful and mounted read-only sessions must first be forked.
     /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
-    last :: safe=True
-    last :: session_mutator=True
 
 
 
@@ -433,35 +419,20 @@ code answer
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
+    last :: safe=True
+    last :: nokia2_after_seconds=30
     // ( <prompt> -- ) Stream prompt to AI; play nokia2 if duration exceeds nokia2_after_seconds.
-' ai: :: nokia2_after_seconds=30
-last :: safe=True
 
 : AI:
     "" word true (ai) nokia2
-    ; immediate
+    ; immediate last :: safe=True
     // ( <prompt> -- ) Stream prompt to AI and always play nokia2 chime upon completion.
-last :: safe=True
 
-: steer:
+: steer
     (cancel)
     "" word true (ai)
-    ; immediate
+    ; immediate last :: safe=True
     // ( <prompt> -- ) Stop pending AI task and redirect AI with new instructions.
-last :: safe=True
-
-' steer: alias steer
-last :: safe=True
-
-: STEER:
-    (cancel)
-    "" word true (ai) nokia2
-    ; immediate
-    // ( <prompt> -- ) Stop pending AI task, redirect AI with new instructions, and play chime on completion.
-last :: safe=True
-
-' STEER: alias STEER
-last :: safe=True
 
 
 code (with-model)
@@ -567,17 +538,11 @@ last :: safe=True
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
+	last :: nokia2_after_seconds=30
+	last :: safe=True
     // ( <prompt> -- ) Stream prompt to an isolated one-shot Sub-agent; supports with-* prefixes.
     /// Runs in complete isolation: neither reads prior conversation history nor modifies the current session context.
     /// Primarily used to execute standalone AI tasks inside Forth words (use `(subagent)` to capture the reply on the stack).
-' subagent: :: nokia2_after_seconds=30
-last :: safe=True
-
-: SUBAGENT:
-    none "" word true (subagent) nokia2
-    ; immediate
-    // ( <prompt> -- ) Stream prompt to an isolated one-shot Sub-agent and always play nokia2 chime.
-last :: safe=True
 
 \ --- 6. Vision & Desktop Capture Words ---
 
@@ -1041,10 +1006,10 @@ code (ai-use)
     title = ai._session_title(row["id"]) or "(untitled)"
     vm.host["ai_last_use_message"] = f"Using session {label}: {title} [{row['id']}]"
     end-code
-    // ( session-number | session-ID -- ) Silently select a remote, local, or forked session from stack (for scripts/batch).
-    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
     last :: session_mutator=True
+    // ( session-number | session-ID -- ) Silently select a remote, local, or forked session from stack (for scripts/batch).
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code ai-use
     vm.push(vm.input.read() or "")
@@ -1053,10 +1018,10 @@ code ai-use
     if msg:
         print(msg)
     end-code
-    // ( <id> -- ) Select a remote, local, or forked session by number or session ID from input stream, printing confirmation.
-    /// [session_mutator=True] Mutates mainstream AI session state via (ai-use); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
     last :: session_mutator=True
+    // ( <id> -- ) Select a remote, local, or forked session by number or session ID from input stream, printing confirmation.
+    /// [session_mutator=True] Mutates mainstream AI session state via (ai-use); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code (ai-fork)
     import ai
@@ -1067,10 +1032,10 @@ code (ai-fork)
     info = ai.fork_session(choice, vm=vm)
     vm.host["ai_last_fork_message"] = info["message"]
     end-code
-    // ( [selector] -- ) Silently fork the active or specified session into a new pointer-only fork_<16-hex> branch (for scripts/batch).
-    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
     last :: session_mutator=True
+    // ( [selector] -- ) Silently fork the active or specified session into a new pointer-only fork_<16-hex> branch (for scripts/batch).
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code ai-fork
     saved_itib = vm.input.itib
@@ -1084,10 +1049,10 @@ code ai-fork
     if msg:
         print(msg)
     end-code
-    // ( [<id>] -- ) Fork the active or specified session into a new pointer-only fork_<16-hex> branch, printing confirmation.
-    /// [session_mutator=True] Mutates mainstream AI session state via (ai-fork); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
     last :: session_mutator=True
+    // ( [<id>] -- ) Fork the active or specified session into a new pointer-only fork_<16-hex> branch, printing confirmation.
+    /// [session_mutator=True] Mutates mainstream AI session state via (ai-fork); guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code ai-new
     import ai
@@ -1104,20 +1069,20 @@ code ai-new
         ai._log_event(vm, "ai_session_reset", session_id=prev_id, payload={"previous_session_id": prev_id})
     print("A fresh AI session will be created for this Forth process on its next request.")
     end-code
-    // ( -- ) Clear this Forth process's selected AI session and return to local Stateless mode.
-    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=True
     last :: session_mutator=True
+    // ( -- ) Clear this Forth process's selected AI session and return to local Stateless mode.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code ai-promote
     import ai
     yield from ai.promote_local_session(vm)
     end-code
+    last :: safe=False
+    last :: session_mutator=True
     // ( -- ) Distill current local conversation, ask for confirmation, and promote to a new remote Agents API session.
     /// Cleans lookup/error noise from vm.host['ai_messages'], previews the distilled context, and creates a remote session on approval.
     /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
-    last :: safe=False
-    last :: session_mutator=True
 
 code (ai-cleanup)
     import ai
@@ -1202,10 +1167,10 @@ code (ai-cleanup)
     vm.host.pop("ai_session_rows", None)
     vm.host.pop("ai_local_session_rows", None)
     end-code
-    // ( target -- ) Permanently delete one or more remote or local AI sessions by number, ID, or list.
-    /// [session_mutator=True] Mutates mainstream AI session state (may delete the active session); individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
     last :: safe=False
     last :: session_mutator=True
+    // ( target -- ) Permanently delete one or more remote or local AI sessions by number, ID, or list.
+    /// [session_mutator=True] Mutates mainstream AI session state (may delete the active session); individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
 
 code (ai-cleanup-prompt)
     text = vm.pop()
@@ -1222,8 +1187,8 @@ code (ai-cleanup-prompt)
         f"Request:\n{text.strip()}"
     )
     end-code
-    // ( str -- prompt ) Build an isolated sub-agent prompt for an ai-cleanup: natural-language request.
     last :: safe=True
+    // ( str -- prompt ) Build an isolated sub-agent prompt for an ai-cleanup: natural-language request.
 
 : ai-cleanup:
     "" word (ai-cleanup-prompt)
@@ -1234,32 +1199,29 @@ code (ai-cleanup-prompt)
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
+	last :: nokia2_after_seconds=30
+	last :: safe=True
     // ( <request> -- ) Clean up matching remote or local AI sessions via an isolated sub-agent using natural language.
-' ai-cleanup: :: nokia2_after_seconds=30
-last :: safe=True
-
-
-
 
 code (ai-context)
     import ai
     vm.push(ai.get_ai_context(vm))
     end-code
+    last :: safe=True
     // ( -- dict ) Push the current AI session context dict.
     /// Supports 'with-timeline' modifier to reconstruct the full tool execution timeline (function calls and results) from diagnostics DB onto TOS without altering in-memory ai_messages.
     /// In Stateful mode, checks freshness, syncs with remote if needed, and returns ordered raw items from local mirror.
     /// In Stateless mode, returns the active in-memory messages list (or full timeline if with-timeline was specified).
-    last :: safe=True
 
 : ai-context
     (ai-context)
     ;
+    last :: safe=True
     // ( -- dict ) Push the current AI session context dict.
     /// Supports 'with-timeline' modifier to reconstruct the full tool execution timeline (function calls and results) from diagnostics DB onto TOS without altering in-memory ai_messages.
     /// In Stateful mode, checks freshness, syncs with remote if needed, and returns ordered raw items from local mirror.
     /// In Stateless mode, returns the active in-memory messages list (or full timeline if with-timeline was specified).
     /// Example: ai-context ai-distill clipboard! \ Distill current AI conversation into clean transcript and copy to clipboard
-    last :: safe=True
 
 code (ai-session-context)
     import ai
@@ -1367,6 +1329,26 @@ code ai-backup
     /// Example: ai-backup
     /// Example: ai-backup D:\Backups
     last :: safe=True
+
+code (snip)
+    import ai
+    result = ai.snip_ai_context(vm)
+    roles = ", ".join(result["removed_roles"])
+    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}); diagnostics were not deleted.")
+    end-code
+    last :: safe=True
+
+    // ( -- ) Remove the last logical item from the current local Stateless conversation context.
+    /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
+    /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
+    /// A trailing user prompt is removed by itself. Refuses Stateful or mounted read-only contexts.
+    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
+
+: snip // ( -- ) Remove last logical chat item, then print the remaining conversation.
+    (snip) ai-context ai-distill . cr ;
+	last :: safe=True
+    last :: session_mutator=True
+    /// [session_mutator=True] Mutates local Stateless history only; guarded while an AI task is paused.
 
 \ (model) is the stack-level model word; model: is the user-facing timed facade.
 : (define-model-core) ( profile-key <core-name> -- )

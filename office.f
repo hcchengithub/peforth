@@ -238,13 +238,8 @@ code (outlook-prompt)
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-    // ( <request> -- ) Query Outlook emails in natural language via an isolated sub-agent.
-' outlook: :: nokia2_after_seconds=30
-last :: safe=True
+	last :: safe=True
+	last :: nokia2_after_seconds=30
 
-: OUTLOOK:
-    "" word (outlook-prompt) none swap true (subagent) nokia2
-    ; immediate
-    // ( <request> -- ) Query Outlook emails in natural language via an isolated sub-agent and always play nokia2 chime.
-last :: safe=True
+    // ( <request> -- ) Query Outlook emails in natural language via an isolated sub-agent.
 

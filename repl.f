@@ -1,60 +1,60 @@
 \ repl.f - Interactive Multiline REPL for Project K (v2.1.0)
 
-<py>
-try:
-    from prompt_toolkit.completion import Completer, Completion
-    class ForthWordCompleter(Completer):
-        def __init__(self, vm_ref):
-            self.vm = vm_ref
+	<py>
+		try:
+			from prompt_toolkit.completion import Completer, Completion
+			class ForthWordCompleter(Completer):
+				def __init__(self, vm_ref):
+					self.vm = vm_ref
 
-        def get_completions(self, document, complete_event=None):
-            text = document.text_before_cursor
-            if not text or text[-1].isspace():
-                return
-            prefix = text.rsplit(None, 1)[-1]
-            has_slash = prefix.startswith("/") and len(prefix) > 1
-            search = prefix[1:] if has_slash else prefix
-            folded = search.casefold()
-            for name in self.vm.words:
-                if isinstance(name, str) and name.casefold().startswith(folded):
-                    yield Completion(
-                        name,
-                        start_position=-len(search) if has_slash else -len(prefix),
-                        display_meta="← ↑ ↓ → move | Space selects | Esc cancels",
-                    )
-    vm.host["ForthWordCompleter"] = ForthWordCompleter
-except ImportError:
-    vm.host["ForthWordCompleter"] = None
+				def get_completions(self, document, complete_event=None):
+					text = document.text_before_cursor
+					if not text or text[-1].isspace():
+						return
+					prefix = text.rsplit(None, 1)[-1]
+					has_slash = prefix.startswith("/") and len(prefix) > 1
+					search = prefix[1:] if has_slash else prefix
+					folded = search.casefold()
+					for name in self.vm.words:
+						if isinstance(name, str) and name.casefold().startswith(folded):
+							yield Completion(
+								name,
+								start_position=-len(search) if has_slash else -len(prefix),
+								display_meta="← ↑ ↓ → move | Space selects | Esc cancels",
+							)
+			vm.host["ForthWordCompleter"] = ForthWordCompleter
+		except ImportError:
+			vm.host["ForthWordCompleter"] = None
 
-def _print_exit_session_id(vm_ref, stream=None):
-    import sys
-    if stream is None:
-        stream = sys.stderr
-    last_sid = vm_ref.host.get('ai_last_turn_session_id')
-    if not last_sid or last_sid.startswith('subagent_'):
-        last_sid = vm_ref.host.get('ai_local_session_id')
+		def _print_exit_session_id(vm_ref, stream=None):
+			import sys
+			if stream is None:
+				stream = sys.stderr
+			last_sid = vm_ref.host.get('ai_last_turn_session_id')
+			if not last_sid or last_sid.startswith('subagent_'):
+				last_sid = vm_ref.host.get('ai_local_session_id')
 
-    if last_sid:
-        if last_sid.startswith('aside_'):
-            aside_from = vm_ref.host.get('ai_last_aside_from')
-            if aside_from:
-                print(f'ASIDE_FROM={aside_from}', file=stream)
-            print(f'ASIDE_ID={last_sid}', file=stream)
-        elif last_sid.startswith('fork_'):
-            fork_from = vm_ref.host.get('ai_last_fork_from')
-            if fork_from:
-                print(f'FORK_FROM={fork_from}', file=stream)
-            print(f'FORK_ID={last_sid}', file=stream)
-        elif not last_sid.startswith('subagent_'):
-            print(f'SESSION_ID={last_sid}', file=stream)
-    elif vm_ref.host.get('ai_last_fork_created'):
-        fork_from = vm_ref.host.get('ai_last_fork_from')
-        if fork_from:
-            print(f'FORK_FROM={fork_from}', file=stream)
-        print(f'FORK_ID={vm_ref.host["ai_last_fork_created"]}', file=stream)
+			if last_sid:
+				if last_sid.startswith('aside_'):
+					aside_from = vm_ref.host.get('ai_last_aside_from')
+					if aside_from:
+						print(f'ASIDE_FROM={aside_from}', file=stream)
+					print(f'ASIDE_ID={last_sid}', file=stream)
+				elif last_sid.startswith('fork_'):
+					fork_from = vm_ref.host.get('ai_last_fork_from')
+					if fork_from:
+						print(f'FORK_FROM={fork_from}', file=stream)
+					print(f'FORK_ID={last_sid}', file=stream)
+				elif not last_sid.startswith('subagent_'):
+					print(f'SESSION_ID={last_sid}', file=stream)
+			elif vm_ref.host.get('ai_last_fork_created'):
+				fork_from = vm_ref.host.get('ai_last_fork_from')
+				if fork_from:
+					print(f'FORK_FROM={fork_from}', file=stream)
+				print(f'FORK_ID={vm_ref.host["ai_last_fork_created"]}', file=stream)
 
-vm.host['print_exit_session_id'] = _print_exit_session_id
-</py>
+		vm.host['print_exit_session_id'] = _print_exit_session_id
+	</py>
 
 code repl
     import re
@@ -257,11 +257,8 @@ code repl
 
 
     CHAT_COLON_FACADES = frozenset({
-        "snip", "answer",
-        "ai:", "AI:", "aside:", "subagent:", "SUBAGENT:",
-        "herdr:", "HERDR:",
-        "outlook:", "OUTLOOK:",
-        "steer:", "STEER:",
+        "ai:", "AI:", "aside:", "subagent:",
+        "herdr:", "outlook:",
     })
 
     try:

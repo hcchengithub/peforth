@@ -71,24 +71,20 @@ code rot
     // ( x1 x2 x3 -- x2 x3 x1 ) Rotate top three items.
     last :: safe=True
 
-: -rot
+: -rot // ( x1 x2 x3 -- x3 x1 x2 ) Rotate top three items in reverse.
     rot rot ;
-    // ( x1 x2 x3 -- x3 x1 x2 ) Rotate top three items in reverse.
     last :: safe=True
 
-: nip
+: nip // ( x1 x2 -- x2 ) Drop the second item.
     swap drop ;
-    // ( x1 x2 -- x2 ) Drop the second item.
     last :: safe=True
 
-: 2dup
+: 2dup // ( x1 x2 -- x1 x2 x1 x2 ) Duplicate top two items.
     over over ;
-    // ( x1 x2 -- x1 x2 x1 x2 ) Duplicate top two items.
     last :: safe=True
 
-: 2drop
+: 2drop // ( x1 x2 -- ) Drop top two items.
     drop drop ;
-    // ( x1 x2 -- ) Drop top two items.
     last :: safe=True
 
 code depth
@@ -558,10 +554,10 @@ code words
     if matched:
         print(" ".join(matched))
     end-code immediate
+    last :: safe=True
     // ( [<patterns>] -- ) List words in dictionary filtered by pattern(s).
     /// If no patterns given, list all word names.
     /// If patterns given, list names containing all patterns (case-insensitive AND).
-    last :: safe=True
 
 code see
     name = vm.input.read()
@@ -709,9 +705,9 @@ code see
         act_repr = _trunc_inline(repr(word.action), MAX_DISPLAY_LEN)
         print(f"Host word {word.name}: {act_repr}{imm}")
     end-code immediate
+    last :: safe=True
     // ( <name> -- ) Decompile and display the documentation, object metadata, and definition of word.
     /// Print the documentation header, word object metadata dictionary (including properties), and definition source.
-    last :: safe=True
 
 code char
     tok = vm.input.read()
@@ -879,9 +875,9 @@ code alias
         if not k.startswith("_") and k not in ("name", "action", "immediate", "category", "source", "help", "comment"):
             setattr(new_word, k, v)
     end-code immediate
+    last :: safe=True
     // ( word <alias-name> -- ) Define an alias for an existing word.
     /// Usage: ' true alias True. The alias executes the original word.
-last :: safe=True
 
 ' true alias True
 ' false alias False
@@ -889,70 +885,71 @@ last :: safe=True
 ' inf alias infinity
 ' -inf alias -infinity
 
-: begin     here ; immediate
-    // ( -- addr ) Mark the start of an indefinite loop.
+
+: begin // ( -- addr ) Mark the start of an indefinite loop.
+    here ; immediate
+    last :: safe=True
     /// Push current compilation address (here) as backward branch destination.
-    last :: safe=True
 
-: until     ['] 0branch , , ; immediate
-    // ( addr -- ) Conditional loop termination: repeat if flag is false.
+: until // ( addr -- ) Conditional loop termination: repeat if flag is false.
+    ['] 0branch , , ; immediate
+    last :: safe=True
     /// Compile 0branch back to addr. Exit loop when flag is true.
-    last :: safe=True
 
-: again     ['] branch , , ; immediate
-    // ( addr -- ) Unconditional loop repeat: loop forever.
+: again // ( addr -- ) Unconditional loop repeat: loop forever.
+    ['] branch , , ; immediate
+    last :: safe=True
     /// Compile branch back to addr.
-    last :: safe=True
 
-: if        ['] 0branch , here 0 , ; immediate
-    // ( flag -- ) Conditional forward branch: execute following code if flag is true.
+: if // ( flag -- ) Conditional forward branch: execute following code if flag is true.
+    ['] 0branch , here 0 , ; immediate
+    last :: safe=True
     /// Compile 0branch and reserve a forward patch address on the compilation stack.
-    last :: safe=True
 
-: ahead     ['] branch , here 0 , ; immediate
-    // ( -- addr ) Unconditional forward branch.
+: ahead // ( -- addr ) Unconditional forward branch.
+    ['] branch , here 0 , ; immediate
+    last :: safe=True
     /// Compile branch and reserve a forward patch address on the compilation stack.
-    last :: safe=True
 
-: then      here swap ! ; immediate
-    // ( addr -- ) Resolve a forward branch target for if/else/ahead.
+: then // ( addr -- ) Resolve a forward branch target for if/else/ahead.
+    here swap ! ; immediate
+    last :: safe=True
     /// Patch target cell at addr to point to current compilation address (here).
-    last :: safe=True
 
-: else      [compile] ahead swap [compile] then ; immediate
-    // ( addr1 -- addr2 ) Alternate branch clause for if ... else ... then.
+: else // ( addr1 -- addr2 ) Alternate branch clause for if ... else ... then.
+    [compile] ahead swap [compile] then ; immediate
+    last :: safe=True
     /// Compile ahead branch past false block and resolve preceding if branch.
-    last :: safe=True
 
-: ?dup      dup if dup then ;
-    // ( x -- x x | x ) Duplicate TOS if it is logically true.
+: ?dup // ( x -- x x | x ) Duplicate TOS if it is logically true.
+    dup if dup then ;
+    last :: safe=True
     /// Tests TOS using Python truthiness. If true, leaves two copies of x; if false, leaves x.
-    last :: safe=True
 
-: while     [compile] if swap ; immediate
-    // ( addr1 -- addr2 addr1 ) Test loop condition in begin ... while ... repeat.
+: while // ( addr1 -- addr2 addr1 ) Test loop condition in begin ... while ... repeat.
+    [compile] if swap ; immediate
+    last :: safe=True
     /// Compile if check; if false, exit past repeat.
-    last :: safe=True
 
-: repeat    [compile] again [compile] then ; immediate
-    // ( addr2 addr1 -- ) End a begin ... while ... repeat loop.
+: repeat // ( addr2 addr1 -- ) End a begin ... while ... repeat loop.
+    [compile] again [compile] then ; immediate
+    last :: safe=True
     /// Compile again back to addr1 and resolve the forward branch from while at addr2.
-    last :: safe=True
 
-: aft       drop [compile] ahead [compile] begin swap ; immediate
-    // ( addr1 -- addr2 addr1 ) Jump past code on the first loop iteration.
+: aft // ( addr1 -- addr2 addr1 ) Jump past code on the first loop iteration.
+    drop [compile] ahead [compile] begin swap ; immediate
+    last :: safe=True
     /// Used in for ... aft ... then ... next loops to skip first iteration logic.
-    last :: safe=True
 
-: for       ['] >r , here ; immediate
-    // ( count -- ) ( R: -- count ) Begin a for ... next counted loop.
+: for // ( count -- ) ( R: -- count ) Begin a for ... next counted loop.
+    ['] >r , here ; immediate
+    last :: safe=True
     /// Compile >r to put count on rstack and leave loop start address (here) on stack.
-    last :: safe=True
 
-: next      ['] doNext , , ; immediate
-    // ( addr -- ) End a for ... next counted loop.
-    /// Compile doNext and target address back to the beginning of the for loop.
+: next // ( addr -- ) End a for ... next counted loop.
+    ['] doNext , , ; immediate
     last :: safe=True
+    /// Compile doNext and target address back to the beginning of the for loop.
 
 \ =====================================================================
 \ 7. Defining Words: create, does>, constant, variable, value, to
@@ -1007,23 +1004,20 @@ code does>
     // ( -- ) Define runtime behavior for words built by the current defining word.
     last :: safe=True
 
-: constant ( val <name> -- )
+: constant // ( val <name> -- ) Define a named constant with value val.
     create , does> @ ;
-    // ( val <name> -- ) Define a named constant with value val.
+    last :: safe=True
     /// Defined via create ... does>. Executing the constant pushes val.
-    last :: safe=True
 
-: variable ( <name> -- )
+: variable // ( <name> -- ) Define a named variable initialized to 0.
     create 0 , does> ;
-    // ( <name> -- ) Define a named variable initialized to 0.
+    last :: safe=True
     /// Executing pushes variable's body list. Use @ to fetch and ! to store.
-    last :: safe=True
 
-: value ( val <name> -- )
+: value // ( val <name> -- ) Define a named reassignable value initialized to val.
     create , does> @ ;
-    // ( val <name> -- ) Define a named reassignable value initialized to val.
-    /// Defined via create ... does>. Executing pushes current value. Update via 'to'.
     last :: safe=True
+    /// Defined via create ... does>. Executing pushes current value. Update via 'to'.
 
 code to
     tok = vm.input.read()
@@ -1041,11 +1035,11 @@ code to
     else:
         word.body[0] = vm.pop()
     end-code immediate
+    last :: safe=True
     // ( val <name> -- ) Set value of a word created by value.
     /// If interpreting, update value immediately. If compiling, compile runtime assignment.
-    last :: safe=True
 
-\ --- String Quote Delimiter Families ---
+\ String Quote Delimiter Families
 
 code (s)
     delim = vm.pop()
@@ -1084,10 +1078,10 @@ code (s)
     else:
         vm.push(val)
     end-code
+    last :: safe=True
     // ( delim -- string ) Internal engine for parsing string delimited by delim.
     /// Parses input stream up to delim with backslash escape support (\n, \r, \t, \delim -> delim, \\ -> \).
     /// Unrecognized escapes (e.g. \x) remain verbatim. Strips one leading space, then pushes or compiles the literal.
-last :: safe=True
 
 code (string-quote-doc)
     w = vm.latest
@@ -1104,17 +1098,16 @@ code (string-quote-doc)
     w.safe = True
     end-code
     // ( -- ) Populate help, comment, and safe=True on the latest string-quote word.
-last :: safe=True
+    last :: safe=True
 
-: string-quote ( delim <name> -- )
+: string-quote // ( delim <name> -- ) Define an immediate string quote word for delim.
     create , [compile] immediate (string-quote-doc)
     does> ( -- string )
     @ (s) ;
-    // ( delim <name> -- ) Define an immediate string quote word for delim.
+    last :: safe=True
     /// Factor for the s["'`|^/] family via create ... does>.
     /// Automatically populates the child word's help, comment, and safe=True property.
     /// Child words support backslash escaping for \n, \r, \t, delim, and \\.
-last :: safe=True
 
 char " string-quote s"
 char ' string-quote s'
@@ -1123,15 +1116,17 @@ char | string-quote s|
 char ^ string-quote s^
 char / string-quote s/
 
+
+
 code (print-string)
     if vm.compiling:
         vm.comma(vm.tick("."))
     else:
         yield from vm.call(vm.tick("."))
     end-code
+    last :: safe=True
     // ( string -- ) Print a string now or compile its output into the current definition.
     /// While compiling, append the "." word after the parsed string literal.
-last :: safe=True
 
 code (print-string-quote-doc)
     w = vm.latest
@@ -1148,16 +1143,15 @@ code (print-string-quote-doc)
     w.safe = True
     end-code
     // ( -- ) Populate help, comment, and safe=True on the latest print-string-quote word.
-last :: safe=True
+    last :: safe=True
 
-: print-string-quote ( delim <name> -- )
+: print-string-quote // ( delim <name> -- ) Define an immediate word that parses and prints a delimited string.
     create , [compile] immediate (print-string-quote-doc)
     does> @ (s) (print-string) ;
-    // ( delim <name> -- ) Define an immediate word that parses and prints a delimited string.
+    last :: safe=True
     /// Factor for the .["'`|^/] family via create ... does>.
     /// Automatically populates the child word's help, comment, and safe=True property.
     /// In interpretation mode, prints immediately without a newline; while compiling, compiles the literal and "." call.
-last :: safe=True
 
 char " print-string-quote ."
 char ' print-string-quote .'
@@ -1165,6 +1159,11 @@ char ` print-string-quote .`
 char | print-string-quote .|
 char ^ print-string-quote .^
 char / print-string-quote ./
+
+
+
+
+
 
 \ =====================================================================
 \ 8. Compilation Control and Meta-Programming
@@ -1247,8 +1246,9 @@ code perform
     end-code
     // ( word|callable -- ) Execute word or callable.
 
-: execute perform ;
-    // ( word|callable -- ) Execute word or callable.
+: execute // ( word|callable -- ) Execute word or callable.
+    perform ;
+    last :: safe=True
 
 code stop
     vm.abort()
@@ -1342,20 +1342,24 @@ code </pyV>
     end-code immediate
     // ( string -- result ) Evaluate Python expression and push result onto stack.
 
-: py:  BL word [compile] </py>  ; immediate
-    // ( <python_token> -- ) Execute next single-token Python code without return value.
+: py: // ( <python_token> -- ) Execute next single-token Python code without return value.
+    BL word [compile] </py>  ; immediate
+    last :: safe=True
     /// Read one whitespace-free word of Python code and execute it in host environment.
 
-: py>  BL word [compile] </pyV> ; immediate
-    // ( <python_expr> -- result ) Evaluate next single-token Python expression.
+: py> // ( <python_expr> -- result ) Evaluate next single-token Python expression.
+    BL word [compile] </pyV> ; immediate
+    last :: safe=True
     /// Read one whitespace-free word of Python expression, evaluate it, and push result onto stack.
 
-: py:: CR word [compile] </py>  ; immediate
-    // ( <python_line> -- ) Execute Python code up to newline without return value.
+: py:: // ( <python_line> -- ) Execute Python code up to newline without return value.
+    CR word [compile] </py>  ; immediate
+    last :: safe=True
     /// Read remainder of line as Python code (spaces allowed) and execute in host environment.
 
-: py>> CR word [compile] </pyV> ; immediate
-    // ( <python_expr> -- result ) Evaluate Python expression up to newline.
+: py>> // ( <python_expr> -- result ) Evaluate Python expression up to newline.
+    CR word [compile] </pyV> ; immediate
+    last :: safe=True
     /// Read remainder of line as Python expression (spaces allowed) and push result onto stack.
 
 code (::)
@@ -1415,8 +1419,9 @@ code (::)
     end-code
     // ( str -- ) Access member or call method on TOS without pushing result.
 
-: :: BL word (::) ; immediate
-    // ( <member> -- ) Invoke member or statement on TOS without return value.
+: :: // ( <member> -- ) Invoke member or statement on TOS without return value.
+    BL word (::) ; immediate
+    last :: safe=True
 
 code (:>)
     stmt = vm.pop().strip()
@@ -1437,11 +1442,14 @@ code (:>)
     end-code
     // ( str -- result ) Access member or call method on TOS and push result.
 
-: :> BL word (:>) ; immediate
-    // ( <member> -- result ) Access member on TOS and push result onto data stack.
+: :> // ( <member> -- result ) Access member on TOS and push result onto data stack.
+    BL word (:>) ; immediate
+    last :: safe=True
     /// Read next token as attribute or method call, evaluate on TOS, and push the result.
 
-\ --- 11. REPL Greeting Text ---
+\ =====================================================================
+\ 11. REPL Greeting Text
+\ =====================================================================
 code (greeting-banner)
     try:
         import sys
@@ -1511,7 +1519,9 @@ code (greeting-banner)
             print(f"\n[Notice] {req_env} is not set; no configured provider has usable credentials, so AI features are unavailable.")
             print("Falling back to Forth mode (>). Configure the API key required by a provider in .env to enable chat mode.")
     end-code
-last :: safe=True
+    last :: safe=True
+    // ( -- ) Display the REPL startup banner, version, and AI availability notice.
+    /// AI discovery: internal helper used by greeting; reports loaded/runtime freshness and provider credential availability.
 
 code (greeting-guide)
     mode = vm.host.get("repl_mode", "forth")
@@ -1530,13 +1540,16 @@ code (greeting-guide)
         else:
             print("Type 'help' for instructions, 'bye' to exit.")
     end-code
-last :: safe=True
+    last :: safe=True
+    // ( -- ) Display usage guidance for the active REPL mode.
+    /// AI discovery: internal helper used by greeting; selects instructions based on repl_mode and AI credential availability.
 
-: greeting ( -- )
+: greeting // ( -- ) Display the complete REPL greeting and input hints.
     (greeting-banner)
     cr
     ." Talk with our GitHub repo using Copilot for help, code samples, and the whys behind peforth." cr
     (greeting-guide) cr
     ." [Enter] submits / [Ctrl+J] adds a line / [Esc] interrupt." cr
     cr ;
-last :: safe=True
+    last :: safe=True
+    /// AI discovery: public startup greeting, composed from (greeting-banner) and (greeting-guide).
