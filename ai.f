@@ -1356,6 +1356,11 @@ code (snip)
     last :: session_mutator=True
     /// [session_mutator=True] Mutates local Stateless history only; guarded while an AI task is paused.
 
+: reprint // ( -- ) Clear the visible terminal area and reprint the distilled current AI context.
+    80 for cr next ai-context ai-distill . cr ;
+    last :: safe=True
+    /// This only prints a distilled view; it does not clear, modify, or compact the AI context.
+
 \ (model) is the stack-level model word; model: is the user-facing timed facade.
 : (define-model-core) // ( profile-key <core-name> -- ) CREATE...DOES> a stack-level model word.
     create ,
