@@ -978,6 +978,30 @@ def _update_relative_path_is_excluded(relative: Path) -> bool:
     )
 
 
+def summarize_orphan_candidates(orphan_candidates: list[str], tracked_paths) -> list[str]:
+    """Collapse files inside untracked top-level runtime directories into one summary entry per directory."""
+    tracked_top_dirs = {
+        Path(p).parts[0].casefold()
+        for p in tracked_paths
+        if len(Path(p).parts) > 1
+    }
+    dir_counts: dict[str, tuple[str, int]] = {}
+    individual: list[str] = []
+    for rel in sorted(orphan_candidates):
+        parts = Path(rel).parts
+        if len(parts) > 1 and parts[0].casefold() not in tracked_top_dirs:
+            key = parts[0].casefold()
+            display_name, count = dir_counts.get(key, (parts[0], 0))
+            dir_counts[key] = (display_name, count + 1)
+        else:
+            individual.append(rel)
+    summarized_dirs = [
+        f"{display_name}/ ({count} {'file' if count == 1 else 'files'})"
+        for _, (display_name, count) in sorted(dir_counts.items())
+    ]
+    return sorted(summarized_dirs + individual, key=str.casefold)
+
+
 def sync_runtime_from_source(source_path: str | Path, runtime_dir: str | Path) -> dict:
     """Stage tracked source files, then deploy; preserve runtime data and never prune."""
     source = Path(source_path).expanduser().resolve(strict=True)
@@ -985,7 +1009,7 @@ def sync_runtime_from_source(source_path: str | Path, runtime_dir: str | Path) -
     if not source.is_dir():
         raise RuntimeError(f"Source path is not a directory: {source}")
     if source == runtime:
-        return {"updated": [], "unchanged": [], "preserved": [], "orphan_candidates": [], "errors": []}
+        return {"updated": [], "unchanged": [], "preserved": [], "orphan_candidates": [], "orphan_summary": [], "errors": []}
     tracked = _git_tracked_files(source)
     user_files = {name.casefold() for name in _UPDATE_USER_FILES}
     candidates, preserved = [], []
@@ -1020,7 +1044,7 @@ def sync_runtime_from_source(source_path: str | Path, runtime_dir: str | Path) -
             except Exception as exc:
                 errors.append(f"{relative.as_posix()}: {type(exc).__name__}: {exc}")
         if errors:
-            return {"updated": [], "unchanged": sorted(unchanged), "preserved": sorted(preserved), "orphan_candidates": [], "errors": errors}
+            return {"updated": [], "unchanged": sorted(unchanged), "preserved": sorted(preserved), "orphan_candidates": [], "orphan_summary": [], "errors": errors}
         for relative, temp, dst in staged:
             try:
                 os.replace(temp, dst)
@@ -1034,17 +1058,26 @@ def sync_runtime_from_source(source_path: str | Path, runtime_dir: str | Path) -
                 temp.unlink(missing_ok=True)
             except OSError:
                 pass
+    excluded_dirs = {
+        d.casefold() for d in (_UPDATE_IGNORED_DIRS | _UPDATE_RUNTIME_ONLY_DIRS)
+    }
     orphan_candidates = []
     if runtime.is_dir():
-        for candidate in runtime.rglob("*"):
-            if not candidate.is_file() or _update_relative_path_is_excluded(candidate.relative_to(runtime)):
-                continue
-            relative_name = candidate.relative_to(runtime).as_posix()
-            if relative_name not in tracked_relatives:
-                orphan_candidates.append(relative_name)
+        for dirpath, dirnames, filenames in os.walk(runtime):
+            dirnames[:] = [d for d in dirnames if d.casefold() not in excluded_dirs]
+            dir_rel = Path(dirpath).relative_to(runtime)
+            for filename in filenames:
+                rel_path = dir_rel / filename if dir_rel != Path(".") else Path(filename)
+                if _update_relative_path_is_excluded(rel_path):
+                    continue
+                relative_name = rel_path.as_posix()
+                if relative_name not in tracked_relatives:
+                    orphan_candidates.append(relative_name)
+    orphan_candidates.sort()
     return {
         "updated": sorted(updated), "unchanged": sorted(unchanged),
-        "preserved": sorted(preserved), "orphan_candidates": sorted(orphan_candidates),
+        "preserved": sorted(preserved), "orphan_candidates": orphan_candidates,
+        "orphan_summary": summarize_orphan_candidates(orphan_candidates, tracked_relatives),
         "errors": errors,
     }
 

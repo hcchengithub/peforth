@@ -4429,6 +4429,62 @@ class TestRuntimeUpdate(unittest.TestCase):
             self.assertEqual(set(result["updated"]), {"auxiliary.f", "ai.py"})
             self.assertEqual(result["preserved"], ["config.yaml"])
             self.assertEqual(result["orphan_candidates"], ["obsolete.f"])
+            self.assertEqual(result["orphan_summary"], ["obsolete.f"])
+
+    def test_sync_runtime_collapses_untracked_dirs_and_prunes_ignored_dirs(self):
+        import ai
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            source = root / "source"
+            runtime = root / "runtime"
+            (source / "tools").mkdir(parents=True)
+            (source / "tools" / "keep.py").write_text("# tracked\n", encoding="utf-8")
+            (source / "auxiliary.f").write_text("\\ tracked\n", encoding="utf-8")
+
+            # Untracked top-level runtime directories (e.g. browser profiles)
+            (runtime / "stagehand-browser-profile" / "Default" / "Cache").mkdir(parents=True)
+            (runtime / "stagehand-browser-profile" / "Default" / "Cache" / "data_0").write_text("a", encoding="utf-8")
+            (runtime / "stagehand-browser-profile" / "Local State").write_text("b", encoding="utf-8")
+            (runtime / "one-file-dir").mkdir(parents=True)
+            (runtime / "one-file-dir" / "only.txt").write_text("c", encoding="utf-8")
+
+            # Orphan inside a tracked top-level dir & root-level orphan -> stay individual
+            (runtime / "tools").mkdir(parents=True)
+            (runtime / "tools" / "removed_tool.py").write_text("# old\n", encoding="utf-8")
+            (runtime / "obsolete.f").write_text("\\ old\n", encoding="utf-8")
+
+            # Ignored / runtime-only directories -> must be pruned without descending
+            (runtime / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+            (runtime / ".venv" / "Lib" / "site-packages" / "pkg.py").write_text("x", encoding="utf-8")
+            (runtime / "tmp" / "deep").mkdir(parents=True)
+            (runtime / "tmp" / "deep" / "scratch.txt").write_text("y", encoding="utf-8")
+
+            visited_dirs = []
+            real_walk = os.walk
+
+            def tracking_walk(top, *args, **kwargs):
+                for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+                    visited_dirs.append(Path(dirpath).relative_to(runtime).as_posix())
+                    yield dirpath, dirnames, filenames
+
+            with patch.object(ai, "_git_tracked_files", return_value=["auxiliary.f", "tools/keep.py"]), \
+                 patch.object(ai.os, "walk", side_effect=tracking_walk):
+                result = ai.sync_runtime_from_source(source, runtime)
+
+            self.assertEqual(
+                result["orphan_summary"],
+                [
+                    "obsolete.f",
+                    "one-file-dir/ (1 file)",
+                    "stagehand-browser-profile/ (2 files)",
+                    "tools/removed_tool.py",
+                ],
+            )
+            self.assertEqual(len(result["orphan_candidates"]), 5)
+            # Ensure os.walk never descended into .venv or tmp
+            self.assertFalse(any(d == ".venv" or d.startswith(".venv/") for d in visited_dirs))
+            self.assertFalse(any(d == "tmp" or d.startswith("tmp/") for d in visited_dirs))
 
     def test_sync_runtime_requires_valid_git_repository(self):
         import ai

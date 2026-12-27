@@ -231,12 +231,13 @@ code update
         print(" Tracked source files are already synchronized.")
     if sync["preserved"]:
         print(" Preserved user-owned runtime files: " + ", ".join(sync["preserved"]))
-    if sync["orphan_candidates"]:
-        print(" Runtime-only / removed-from-source files were left untouched:")
-        for item in sync["orphan_candidates"][:20]:
+    orphan_items = sync.get("orphan_summary") or sync["orphan_candidates"]
+    if orphan_items:
+        print(" Runtime-only / removed-from-source items were left untouched:")
+        for item in orphan_items[:20]:
             print(f"   [KEPT] {item}")
-        if len(sync["orphan_candidates"]) > 20:
-            print(f"   ... and {len(sync['orphan_candidates']) - 20} more")
+        if len(orphan_items) > 20:
+            print(f"   ... and {len(orphan_items) - 20} more")
 
     reload_result = ai.reload_runtime_extensions(vm, runtime_dir, sync["updated"])
     if reload_result["restart_required"] and reload_result["python_changed"]:
