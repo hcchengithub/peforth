@@ -4540,6 +4540,41 @@ class TestRuntimeUpdate(unittest.TestCase):
         vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
         self.assertIn("update", vm.words)
 
+    def test_optional_browser_extension_loads_lazily_without_stagehand_and_is_not_auto_included(self):
+        peforth_src = (HERE / "peforth.f").read_text(encoding="utf-8")
+        init_src = (HERE / "init.f").read_text(encoding="utf-8")
+        self.assertNotIn("browser.f", peforth_src)
+        self.assertNotIn("browser.f", init_src)
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        vm.dictate((HERE / "browser.f").read_text(encoding="utf-8"))
+
+        self.assertEqual(vm.dstack, [])
+        self.assertFalse(vm.compiling)
+        expected_words = (
+            "crawl4ai",
+            "stagehand",
+            "browser-open",
+            "browser-open-persistent",
+            "browser-page",
+            "browser-extract",
+            "browser-close",
+            "browser-selftest",
+        )
+        for name in expected_words:
+            self.assertIn(name, vm.words)
+            self.assertIs(vm.words[name].properties.get("safe"), True, f"{name} should be safe=True")
+
+        mgr = vm.host.get("stagehand_session_mgr")
+        self.assertIsNotNone(mgr)
+        self.assertIsNone(mgr.thread)
+        vm.dictate("crawl4ai")
+        self.assertIn("Crawl4AI", vm.pop())
+        vm.dictate("stagehand")
+        self.assertIn("Stagehand", vm.pop())
+        self.assertEqual(vm.dstack, [])
+
 
 class TestRequiredProvidersYaml(unittest.TestCase):
     def test_get_providers_yaml_path_does_not_fallback_to_example(self):

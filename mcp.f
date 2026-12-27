@@ -1,25 +1,41 @@
 \ mcp.f - Model Context Protocol (MCP) client extension for peforth
 \ Powered by Apify mcpc CLI (@apify/mcpc)
-\ 
-\ File path: peforth\mcp.f
+\
 \ Usage:
 \   include mcp.f
 \   mcp-version . cr
+\   mcp-selftest
 
-code (mcpc-run)
+\ =====================================================================
+\ 1. Low-Level Read-Only CLI Runner
+\ =====================================================================
+
+code (mcp-run-readonly)
     import json
     import shutil
     import subprocess
 
     args = vm.pop()
-    if not isinstance(args, list):
-        raise KernelError("(mcpc-run) expects a list of string arguments")
+    if not isinstance(args, list) or not args:
+        raise KernelError("(mcp-run-readonly) expects a non-empty list of string arguments")
+
+    str_args = [str(a) for a in args]
+    allowed_readonly_subcommands = {
+        "tools-list", "tools-get", "resources-list", "prompts-list",
+    }
+    is_allowed = (
+        str_args == ["--version"]
+        or str_args == ["--json"]
+        or (len(str_args) >= 2 and str_args[1] in allowed_readonly_subcommands)
+    )
+    if not is_allowed:
+        raise KernelError(f"(mcp-run-readonly) refused non-read-only mcpc args: {str_args!r}")
 
     mcpc_bin = shutil.which("mcpc") or shutil.which("mcpc.cmd") or shutil.which("mcpc.ps1")
     if not mcpc_bin:
         raise KernelError("mcpc CLI not found on PATH. Install via: npm install -g @apify/mcpc")
 
-    cmd = [mcpc_bin] + [str(a) for a in args]
+    cmd = [mcpc_bin] + str_args
     try:
         proc = subprocess.run(
             cmd,
@@ -44,16 +60,20 @@ code (mcpc-run)
     except Exception:
         vm.push(out)
     end-code
-    // ( args-list -- result ) Low-level helper to execute mcpc CLI safely.
-    /// args-list is a Python list of command-line arguments.
-    /// Output is automatically JSON-deserialized if valid JSON, or returned as string.
+    last :: safe=True
+    // ( args-list -- result ) Execute a strictly read-only mcpc CLI query.
+    /// Allows only --version, --json, and read-only discovery commands (tools-list, tools-get, resources-list, prompts-list).
+
+\ =====================================================================
+\ 2. Read-Only MCP Discovery Words
+\ =====================================================================
 
 : mcp-version // ( -- version-str ) Return the installed mcpc CLI version.
-    <py> vm.push(["--version"]) </py> (mcpc-run) ;
+    <py> vm.push(["--version"]) </py> (mcp-run-readonly) ;
     last :: safe=True
 
 : mcp-status // ( -- dict ) Query active MCP runtime sessions and saved OAuth profiles.
-    <py> vm.push(["--json"]) </py> (mcpc-run) ;
+    <py> vm.push(["--json"]) </py> (mcp-run-readonly) ;
     last :: safe=True
 
 : mcp-sessions // ( -- list ) Return a list of all active MCP sessions.
@@ -64,22 +84,26 @@ code (mcpc-run)
     mcp-status :> get('profiles',[]) ;
     last :: safe=True
 
-: mcp-tools-list // ( session-str -- tools-list ) List all available tools for the specified session (e.g. s" @notion")
+: mcp-tools-list // ( session-str -- tools-list ) List all available tools for the specified session (e.g. s" @notion").
     <py>
-    session = vm.pop()
-    vm.push([session, "tools-list", "--json"])
+        session = vm.pop()
+        vm.push([session, "tools-list", "--json"])
     </py>
-    (mcpc-run) ;
+    (mcp-run-readonly) ;
     last :: safe=True
 
-: mcp-tool-info // ( session-str tool-str -- tool-dict ) Retrieve full details and Input Schema for the tool.
+: mcp-tool-info // ( session-str tool-str -- tool-dict ) Retrieve full details and Input Schema for an MCP tool.
     <py>
-    tool = vm.pop()
-    session = vm.pop()
-    vm.push([session, "tools-get", tool, "--json"])
+        tool = vm.pop()
+        session = vm.pop()
+        vm.push([session, "tools-get", tool, "--json"])
     </py>
-    (mcpc-run) ;
+    (mcp-run-readonly) ;
     last :: safe=True
+
+\ =====================================================================
+\ 3. MCP Tool Execution (Approval-Guarded)
+\ =====================================================================
 
 code mcp-tools-call
     import json
@@ -127,3 +151,35 @@ code mcp-tools-call
         vm.push(out)
     end-code
     // ( session-str tool-str args-dict|args-json-str -- result-dict | str ) Call an MCP tool with JSON arguments.
+    /// Intentionally NOT marked safe=True because external MCP tools may have side effects.
+
+\ =====================================================================
+\ 4. Manual Self-Test (Run Explicitly via `mcp-selftest`)
+\ =====================================================================
+
+: (mcp-assert) // ( flag msg -- ) Assert flag is truthy, otherwise print msg and abort.
+    swap if
+        drop
+    else
+        cr ." [FAIL] MCP assertion failed: " . cr
+        abort
+    then ;
+    last :: safe=True
+
+: mcp-selftest // ( -- ) Verify local mcpc CLI and read-only MCP status/session/profile words.
+    \ 1. mcp-version returns a non-empty string
+    mcp-version count 0 > s" mcp-version returns non-empty string" (mcp-assert) drop
+
+    \ 2. mcp-status returns a dict containing 'sessions' and 'profiles'
+    mcp-status
+    dup py> isinstance(vm.pop(),dict) s" mcp-status returns dict" (mcp-assert)
+    dup <py> vm.push("sessions" in vm.pop()) </py> s" mcp-status has 'sessions'" (mcp-assert)
+    <py> vm.push("profiles" in vm.pop()) </py> s" mcp-status has 'profiles'" (mcp-assert)
+
+    \ 3. mcp-sessions and mcp-profiles return lists
+    mcp-sessions py> isinstance(vm.pop(),list) s" mcp-sessions returns list" (mcp-assert)
+    mcp-profiles py> isinstance(vm.pop(),list) s" mcp-profiles returns list" (mcp-assert)
+
+    ." [mcp.f] Self-test passed." cr ;
+    last :: safe=True
+    /// Run manually after `include mcp.f` to verify the local mcpc CLI works end-to-end.
