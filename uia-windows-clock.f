@@ -1,8 +1,10 @@
-\ clock.f - Windows Clock UI Automation words
-\ Load with: include C:\Users\8304018\Downloads\1.f
+\ uia-windows-clock.f - Windows Clock UI Automation words
+\ Load with: include uia-windows-clock.f
 \ The unified clock: facade lists alarms/timers and starts countdown timers.
 
-\ --- 1. Deterministic Clock Primitive ---
+\ =====================================================================
+\ 1. Deterministic Clock Primitive
+\ =====================================================================
 
 code (clock)
     import base64, json, shutil, subprocess
@@ -418,7 +420,9 @@ code (clock)
     last :: safe=True
     // ( spec-dict -- result-dict ) List alarms/timers; ensure presets or alarms; start countdowns; delete exactly identified alarms/timers.
 
-\ --- 2. Natural-Language Prompt Adapter ---
+\ =====================================================================
+\ 2. Natural-Language Prompt Adapter
+\ =====================================================================
 
 code (clock-prompt)
     text = vm.pop()
@@ -440,7 +444,9 @@ code (clock-prompt)
     last :: safe=True
     // ( request-str -- prompt-str ) Build an isolated, injection-safe prompt for unified Windows Clock alarm/timer requests.
 
-\ --- 3. Natural-Language Facade ---
+\ =====================================================================
+\ 3. Natural-Language Facade
+\ =====================================================================
 
 code clock:
     raw = vm.input.rest().strip()
@@ -463,5 +469,5 @@ code clock:
     ai.record_subagent_exchange_to_session(vm, raw, command_name="clock:")
     end-code immediate
     last :: safe=True
-    // ( <request> -- ) List/manage Clock alarms and timers, start countdowns, and delete explicitly identified items.
     last :: nokia2_after_seconds=30
+    // ( <request> -- ) List/manage Clock alarms and timers, start countdowns, and delete explicitly identified items.
