@@ -390,13 +390,12 @@ class SessionStoreAndSyncTests(unittest.TestCase):
         self.assertEqual(exported_ctx["session_id"], "sess_export_12345678")
         self.assertEqual(exported_ctx["items"], raw_items)
 
-        search_out = io.StringIO()
-        with contextlib.redirect_stdout(search_out):
-            self.vm.dictate("ai-search 特別標籤")
-        rendered_search = search_out.getvalue()
-        self.assertIn("Matched 1 local session(s)", rendered_search)
-        self.assertIn("sess_export_12345678", rendered_search)
-        self.assertIn("請備份這個特別標籤", rendered_search)
+        self.vm.push({"query": "特別標籤", "scope": "stateful"})
+        self.vm.dictate("(ai-search)")
+        search_results = self.vm.pop()
+        self.assertEqual(len(search_results), 1)
+        self.assertEqual(search_results[0]["session_id"], "sess_export_12345678")
+        self.assertIn("請備份這個特別標籤", " ".join(search_results[0]["matches"]))
 
     def test_peforth_search_sessions_direct_tool_runs_without_approval(self):
         with ai._open_session_store() as store:
