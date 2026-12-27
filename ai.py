@@ -5540,6 +5540,7 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         )
                         error_msg = None
                         cancelled_exc = None
+                        was_compiling = vm.compiling
                         dstack_before = list(vm.dstack)
                         post_dstack = []
                         t_exec_start = time.monotonic()
@@ -5566,6 +5567,12 @@ def ai_turn_stateful(vm, prompt, stream_response, *, session_id=None, create_new
                         finally:
                             if sys.stdout is tee:
                                 sys.stdout = old_stdout
+                            if not was_compiling and vm.compiling:
+                                vm._discard()
+                                if error_msg is None and not generator_exited:
+                                    error_msg = "KernelError: Unfinished colon definition (missing ';'); discarded."
+                                    sys.__stdout__.write(f"\n[Execution Error] {error_msg}\n")
+                                    sys.__stdout__.flush()
                             if (
                                 stream_response
                                 and error_msg is None
@@ -6712,6 +6719,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         )
                         error_msg = None
                         cancelled_exc = None
+                        was_compiling = vm.compiling
                         dstack_before = list(vm.dstack)
                         post_dstack = []
                         t_exec_start = time.monotonic()
@@ -6738,6 +6746,12 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         finally:
                             if sys.stdout is tee:
                                 sys.stdout = old_stdout
+                            if not was_compiling and vm.compiling:
+                                vm._discard()
+                                if error_msg is None and not generator_exited:
+                                    error_msg = "KernelError: Unfinished colon definition (missing ';'); discarded."
+                                    sys.__stdout__.write(f"\n[Execution Error] {error_msg}\n")
+                                    sys.__stdout__.flush()
                             if (
                                 stream_response
                                 and error_msg is None

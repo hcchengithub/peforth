@@ -6418,6 +6418,91 @@ class TestHttpChatStreamErrorHandling(unittest.TestCase):
         self.assertEqual(sleeps_503, [ai._TRANSIENT_NETWORK_RETRY_DELAYS[0]])
         self.assertEqual(vm3.pop(), "Recovered from 503!")
 
+    def test_peforth_run_forth_discards_unfinished_colon_definition_on_error_and_missing_semicolon(self):
+        import json
+        import ai
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+        class FakeStreamResp:
+            def __init__(self, lines):
+                self.status = 200
+                self._lines = [line.encode("utf-8") for line in lines]
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        tool_results_seen = []
+        step = [0]
+
+        def make_tc(call_id, source):
+            tc = {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": call_id,
+                            "function": {
+                                "name": "peforth_run_forth",
+                                "arguments": json.dumps({"source": source, "purpose": f"step {call_id}"}),
+                            },
+                        }]
+                    },
+                    "finish_reason": "tool_calls",
+                }]
+            }
+            return FakeStreamResp([f"data: {json.dumps(tc)}\n", "data: [DONE]\n"])
+
+        def fake_urlopen(req, timeout=300):
+            body = json.loads(req.data.decode("utf-8"))
+            if body["messages"][-1].get("role") == "tool":
+                tool_results_seen.append(json.loads(body["messages"][-1]["content"]))
+            step[0] += 1
+            if step[0] == 1:
+                # Fails midway through colon definition -> must NOT leave vm.compiling=True
+                return make_tc("call_1", ": broken-def nonexistent_word_xyz ;")
+            if step[0] == 2:
+                # Leaves colon definition open without ';' -> must discard and report error
+                return make_tc("call_2", ": forgot-semi 1 2 +")
+            if step[0] == 3:
+                # Subsequent Forth execution must run normally (not get swallowed into compiling mode)
+                return make_tc("call_3", 's" still-interpreting" .')
+            chunk = json.dumps({"choices": [{"delta": {"content": "All recovered!"}, "finish_reason": "stop"}]})
+            return FakeStreamResp([f"data: {chunk}\n", "data: [DONE]\n"])
+
+        profile = {
+            "provider": "OpenAI",
+            "endpoint": "http://x/v1",
+            "model": "m",
+            "api_key_env": "OPENAI_API_KEY",
+        }
+        with unittest.mock.patch.object(ai, "load_dotenv"), \
+             unittest.mock.patch.object(ai, "init_diagnostics"), \
+             unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+             unittest.mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}), \
+             unittest.mock.patch.object(ai, "_urlopen_interruptible", side_effect=fake_urlopen):
+            from projectk import Task
+            task = Task(vm, ai.ai_turn(vm, "test compiling recovery", stream_response=False))
+            vm.host.setdefault("trusted_ai_tasks", set()).add(task)
+            task.resume()
+
+        self.assertFalse(vm.compiling)
+        self.assertNotIn("broken-def", vm.words)
+        self.assertNotIn("forgot-semi", vm.words)
+        self.assertEqual(len(tool_results_seen), 3)
+        self.assertIn("Unknown input: nonexistent_word_xyz", tool_results_seen[0]["error"] or "")
+        self.assertIn("Unfinished colon definition", tool_results_seen[1]["error"] or "")
+        self.assertIsNone(tool_results_seen[2]["error"])
+        self.assertIn("still-interpreting", tool_results_seen[2]["stdout"])
+        self.assertEqual(vm.pop(), "All recovered!")
+
     def test_context_length_recovery_works_through_real_http_chat_stream(self):
         import io
         import json
