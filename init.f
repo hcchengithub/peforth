@@ -14,7 +14,9 @@ code \
 \ init.f - Minimal bootstrap vocabulary for peforth
 \ peforth 2.1.0
 
-\ --- 1. Early Documentation and Property Words ---
+\ =====================================================================
+\ 1. Early Documentation and Property Words
+\ =====================================================================
 
 code (
     vm.input.read(until=")")
@@ -119,7 +121,9 @@ code ::
     /// Parse key=value and store in word.properties.
     last :: safe=True
 
-\ --- 2. Colon Definition Words ---
+\ =====================================================================
+\ 2. Colon Definition Words
+\ =====================================================================
 
 code :
     vm.begin(vm.input.read())
@@ -133,7 +137,9 @@ code ;
     // ( -- ) Terminate a colon definition.
     /// Finish compiling current colon definition and publish it to dictionary.
 
-\ --- 3. Constants & Input Helper Needed by ai.f ---
+\ =====================================================================
+\ 3. Constants & Input Helper Needed by ai.f
+\ =====================================================================
 
 code true
     vm.push(True)
@@ -156,7 +162,9 @@ code rest
     /// Return trimmed text remaining in the active TIB.
     last :: safe=True
 
-\ --- 4. Task Control & Lifecycle ---
+\ =====================================================================
+\ 4. Task Control & Lifecycle
+\ =====================================================================
 
 code pause
     yield vm.pause()
@@ -197,13 +205,13 @@ code (bye)
     // ( -- ) Set host exit requested flag.
     /// Request host REPL loop to exit.
 
-: bye
-    (bye) abort
-    ; immediate
-    // ( -- ) Exit Forth REPL back to Python host.
+: bye // ( -- ) Exit Forth REPL back to Python host.
+    (bye) abort ; immediate
     /// Signal exit and abort current task.
 
-\ --- 5. File Loading ---
+\ =====================================================================
+\ 5. File Loading
+\ =====================================================================
 
 code include
     import os
@@ -248,7 +256,9 @@ code include
     // ( <filename> -- ) Load and evaluate a Forth file.
     /// Read file content and evaluate it in current task.
 
-\ --- 6. Tick Word ---
+\ =====================================================================
+\ 6. Tick Word
+\ =====================================================================
 
 code '
     name = vm.input.read()
@@ -260,11 +270,13 @@ code '
     else:
         vm.push(word)
     end-code immediate
+    last :: safe=True
     // ( <name> -- word ) Look up word and push its reference.
     /// Push word object onto stack or compile as literal.
-    last :: safe=True
 
-\ --- 7. Help Word ---
+\ =====================================================================
+\ 7. Help Word
+\ =====================================================================
 
 code help
     line = vm.input.read(until="\n") if "\n" in vm.input.remaining else vm.input.rest()
@@ -360,13 +372,15 @@ code help
             if entries:
                 print("\n\n".join(entries))
     end-code immediate
+    last :: safe=True
     // ( [<pattern>] -- ) Display tutorial guide, all words ('*'), or matching word help.
     /// Displays the getting-started guide when no pattern is supplied.
     /// `help *` lists help and comments for all words in the dictionary.
     /// `help <word>` searches word names, help, and comments.
-    last :: safe=True
 
-\ --- 8. Load Master peforth ---
+\ =====================================================================
+\ 8. Load Master peforth
+\ =====================================================================
 
 code bootstrap
     import os
@@ -380,6 +394,9 @@ code bootstrap
     last :: safe=True
     // ( -- ) Ensure required user-profile settings exist in the canonical runtime.
     /// Fast check: verifies essential runtime files exist, copying templates from the source/portable bundle if missing.
+
+\ <py> and </py> are defined later in base.f, loaded by the peforth.f include below.
+\ Keep this early bootstrap tagging pass as a host code word; using <py> here would fail before base.f loads.
 
 code (tag-init-words)
     for w in vm.words.values():

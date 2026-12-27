@@ -1,13 +1,16 @@
 \ auxiliary.f - Auxiliary words and system utilities for peforth
 \ peforth 2.1.0
 
-\ --- 1. Terminal Utilities ---
+
+\ =====================================================================
+\ 1. Terminal Utilities
+\ =====================================================================
 
 code cls
     print('\033[2J\033[3J\033[H')
     end-code
-    // ( -- ) Clear terminal screen, scrollback buffer, and move cursor to top-left.
     last :: safe=True
+    // ( -- ) Clear terminal screen, scrollback buffer, and move cursor to top-left.
 
 code stringify
     import json
@@ -17,8 +20,8 @@ code stringify
     except Exception:
         vm.push(str(val))
     end-code
-    // ( object -- pretty-string ) Convert a Python or JSON object to indented string.
     last :: safe=True
+    // ( object -- pretty-string ) Convert a Python or JSON object to indented string.
 
 code json>
     import json
@@ -30,8 +33,8 @@ code json>
     except Exception as exc:
         raise KernelError(f"json>: invalid JSON string: {exc}") from exc
     end-code
-    // ( json-str -- obj ) Parse a JSON string into a Python dict/list/value on TOS.
     last :: safe=True
+    // ( json-str -- obj ) Parse a JSON string into a Python dict/list/value on TOS.
 
 code clipboard!
     import os
@@ -112,10 +115,10 @@ code clipboard!
         except Exception:
             pass
     end-code
+    last :: safe=True
     // ( object|string -- ) Store TOS into system clipboard with full Unicode/Emoji support.
     /// Converts non-string objects to str automatically. Preserves full UTF-16 / Unicode without CP950 limits.
     /// Example: s" Hello world" clipboard!
-    last :: safe=True
 
 code clipboard@
     import os
@@ -185,13 +188,14 @@ code clipboard@
     else:
         vm.push(vm.host.get("__clipboard_buffer__", ""))
     end-code
+    last :: safe=True
     // ( -- string ) Fetch text from system clipboard onto data stack.
     /// Returns clipboard text with full Unicode support, or empty string if clipboard is empty.
     /// Example: clipboard@ . cr
-    last :: safe=True
 
-
-\ --- 2. Audio Chimes & Notifications ---
+\ =====================================================================
+\ 2. Audio Chimes & Notifications
+\ =====================================================================
 
 code (play-notes)
     import subprocess
@@ -217,26 +221,26 @@ code (play-notes)
         except Exception:
             pass
     end-code
-    // ( notes-list -- ) Asynchronously play notes via PowerShell Console::Beep.
     last :: safe=True
+    // ( notes-list -- ) Asynchronously play notes via PowerShell Console::Beep.
 
 : nokia ( -- )
     py> [[659,120],[587,120],[370,240],[415,240]] (play-notes)
     ;
-    // ( -- ) Play the gentle first Nokia Tune phrase (4 notes) asynchronously.
     last :: safe=True
+    // ( -- ) Play the gentle first Nokia Tune phrase (4 notes) asynchronously.
 
 : nokia2 ( -- )
     py> [[494,120],[440,120],[277,240],[330,240],[440,880]] (play-notes)
     ;
-    // ( -- ) Play the gentle final Nokia Tune phrase (5 notes, long finish) asynchronously.
     last :: safe=True
+    // ( -- ) Play the gentle final Nokia Tune phrase (5 notes, long finish) asynchronously.
 
 : nokia-full ( -- )
     py> [[659,120],[587,120],[370,240],[415,240],[554,120],[494,120],[294,240],[330,240],[494,120],[440,120],[277,240],[330,240],[440,880]] (play-notes)
     ;
-    // ( -- ) Play the complete gentle Nokia Tune (13 notes) asynchronously.
     last :: safe=True
+    // ( -- ) Play the complete gentle Nokia Tune (13 notes) asynchronously.
 
 code remind
     import base64
@@ -291,13 +295,15 @@ code remind
     except Exception:
         pass
     end-code
+    last :: safe=True
     // ( seconds <message> -- ) Fire-and-forget timer that rings Nokia Tune and pops up a topmost MessageBox.
     /// Non-blocking countdown timer. Launches a detached background PowerShell process
     /// that sleeps for the specified seconds, then concurrently triggers a Win32 TopMost
     /// MessageBox and plays the complete Nokia Tune.
-    last :: safe=True
 
-\ --- 3. Diagnostics & System Tools ---
+\ =====================================================================
+\ 3. Diagnostics & System Tools
+\ =====================================================================
 
 code run-monitor
     import os
@@ -315,34 +321,36 @@ code run-monitor
     env = os.environ.copy()
     subprocess.run([sys.executable, str(monitor)], env=env, check=False)
     end-code
+    last :: safe=True
     // ( -- ) Run the peforth diagnostic logging monitor in the foreground.
     /// Uses the current Python VENV and configured SQLite diagnostics database.
     /// Press Ctrl-C to stop the monitor and return to Forth.
-    last :: safe=True
 
-\ --- 4. Python Object Inspection & Key Utilities ---
+\ =====================================================================
+\ 4. Python Object Inspection & Key Utilities
+\ =====================================================================
 
 code dir
     obj = vm.pop()
     vm.push([name for name in dir(obj) if not name.startswith("_") and not name.endswith("_")])
     end-code
+    last :: safe=True
     // ( object -- names ) List public member names.
     /// Filters names beginning or ending with an underscore.
-last :: safe=True
 
 code _dir_
     vm.push(dir(vm.pop()))
     end-code
+    last :: safe=True
     // ( object -- names ) Return Python's complete dir() result.
     /// Includes private and special names.
-last :: safe=True
 
 code dict>keys
     vm.push(list(vm.pop().keys()))
     end-code
+    last :: safe=True
     // ( dict -- keys ) Return dictionary keys as a list.
     /// The result is a list, not a dict_keys view.
-last :: safe=True
 
 code keys
     obj = vm.pop()
@@ -351,12 +359,13 @@ code keys
     else:
         vm.push([name for name in dir(obj) if not name.startswith("_") and not name.endswith("_")])
     end-code
+    last :: safe=True
     // ( object -- keys ) Return dict keys or public members as a list.
     /// Both input cases return a list.
-last :: safe=True
 
-
-\ --- 5. Multi-line Text, Comments & Command Line Echo ---
+\ =====================================================================
+\ 5. Multi-line Text, Comments & Command Line Echo
+\ =====================================================================
 
 code <text>
     import re
@@ -386,14 +395,14 @@ code <text>
     else:
         vm.push(text)
     end-code immediate
+    last :: safe=True
     // ( <text> -- string ) Read a possibly nested text block.
     /// Inner <text> tags are retained.
-last :: safe=True
 
 code </text>
     end-code immediate
+    last :: safe=True
     // ( -- ) Closing delimiter consumed by <text>.
-last :: safe=True
 
 code <comment>
     import re
@@ -411,13 +420,13 @@ code <comment>
         else:
             depth -= 1
     end-code immediate
+    last :: safe=True
     // ( <comment> -- ) Skip a possibly nested comment block.
-last :: safe=True
 
 code </comment>
     end-code immediate
+    last :: safe=True
     // ( -- ) Closing delimiter consumed by <comment>.
-last :: safe=True
 
 code -->
     value = vm.pop()
@@ -426,9 +435,9 @@ code -->
     command = source[line_start:vm.input.itib].strip()
     print(f"{command} {value} ({type(value)})")
     end-code
+    last :: safe=True
     // ( result -- ) Print command line, and result.
     /// Includes the Python type.
-last :: safe=True
 
 code ==>
     value = vm.pop()
@@ -437,18 +446,19 @@ code ==>
     command = source[line_start:vm.input.itib].strip()
     print(f"\n{command} {value} ({type(value)})")
     end-code
+    last :: safe=True
     // ( result -- ) Print a blank line, command line, and result.
     /// Includes the Python type.
-last :: safe=True
 
-
-\ --- 6. Debugging & Small Primitives ---
+\ =====================================================================
+\ 6. Debugging & Small Primitives
+\ =====================================================================
 
 code (space)
     vm.push(" ")
     end-code
+    last :: safe=True
     // ( -- string ) Push one space.
-last :: safe=True
 
 code (')
     name = vm.pop()
@@ -457,9 +467,9 @@ code (')
         raise KernelError(f"Unknown word: {name}")
     vm.push(word)
     end-code
+    last :: safe=True
     // ( name -- word ) Look up the word named by the string on TOS.
     /// Unlike tick, it takes the name from the stack.
-last :: safe=True
 
 code sleep
     import time
@@ -470,24 +480,25 @@ code sleep
         raise KernelError("sleep milliseconds must be non-negative")
     time.sleep(milliseconds / 1000)
     end-code
+    last :: safe=True
     // ( milliseconds -- ) Suspend the current Forth task for the given number of milliseconds.
-last :: safe=True
 
 code *debug*
     breakpoint()
     end-code
+    last :: safe=False
     // ( -- ) Enter Python interactive breakpoint debugger.
     /// Call Python's built-in breakpoint() to inspect VM state.
-last :: safe=False
 
-
-\ --- 7. Interpretation-Time Flow Control ---
+\ =====================================================================
+\ 7. Interpretation-Time Flow Control
+\ =====================================================================
 
 code (itib@)
     vm.push(vm.input.itib)
     end-code
+    last :: safe=True
     // ( -- offset ) Return current TIB reading offset.
-last :: safe=True
 
 code (itib!)
     offset = vm.pop()
@@ -495,15 +506,15 @@ code (itib!)
         raise KernelError("Invalid TIB input offset")
     vm.input.itib = offset
     end-code
+    last :: safe=True
     // ( offset -- ) Set current TIB reading offset.
-last :: safe=True
 
 code (interpret-only)
     if vm.compiling:
         raise KernelError("This flow-control word can only be used while interpreting")
     end-code
+    last :: safe=True
     // ( -- ) Raise KernelError if currently compiling.
-last :: safe=True
 
 code (skip-conditional)
     stop_at_else = bool(vm.pop())
@@ -551,61 +562,69 @@ code (skip-conditional)
     finally:
         vm.tstack.pop()
     end-code
+    last :: safe=True
     // ( stop-at-else? -- ) Skip conditional branch until matching [else] or [then].
-last :: safe=True
 
 code [if]
     if not vm.pop():
         vm.push(True)
         yield from vm.call(vm.tick("(skip-conditional)"))
     end-code immediate
+    last :: safe=True
     // ( flag -- ) Interpret the true arm; skip to matching [else] or [then] when false.
-last :: safe=True
 
 code [else]
     vm.push(False)
     yield from vm.call(vm.tick("(skip-conditional)"))
     end-code immediate
+    last :: safe=True
     // ( -- ) Skip to matching [then].
-last :: safe=True
 
-: [then] ; immediate
+: [then]
+    ; immediate
+    last :: safe=True
     // ( -- ) End a bracketed conditional group.
-last :: safe=True
 
-: [begin] (interpret-only) (itib@) >t ; immediate
+: [begin]
+    (interpret-only) (itib@) >t
+    ; immediate
+    last :: safe=True
     // ( -- ) Save current TIB offset as start of an interpretation-time loop.
-last :: safe=True
 
-: [again] (interpret-only) t@ (itib!) ; immediate
+: [again]
+    (interpret-only) t@ (itib!)
+    ; immediate
+    last :: safe=True
     // ( -- ) Repeat the current [begin] loop unconditionally.
-last :: safe=True
 
 : [until]
     (interpret-only)
     if t> drop else t@ (itib!) then
     ; immediate
+    last :: safe=True
     // ( flag -- ) Repeat the current [begin] loop while flag is false.
-last :: safe=True
 
-: [for] (interpret-only) (itib@) >t >t ; immediate
+: [for]
+    (interpret-only) (itib@) >t >t
+    ; immediate
     // ( count -- ) Start an interpretation-time counted loop; [next] checks after each pass.
-last :: safe=True
+    last :: safe=True
 
 : [next]
     (interpret-only)
     t> 1- dup >t 0 >
     if
-        t> t> dup (itib!) >t >t
+    t> t> dup (itib!) >t >t
     else
-        t> t> drop drop
+    t> t> drop drop
     then
     ; immediate
+    last :: safe=True
     // ( -- ) Decrement loop counter; rewind to [for] body if > 0.
-last :: safe=True
 
-
-\ --- 8. Interactive Shell & Sudo Commands ---
+\ =====================================================================
+\ 8. Interactive Shell & Sudo Commands
+\ =====================================================================
 
 code (pwsh)
     import os
@@ -700,12 +719,14 @@ code (pwsh)
         "truncated": False,
     })
     end-code
+    last :: safe=False
     // ( command-line -- result-dict ) Execute a command script in PowerShell.
-last :: safe=False
 
-: pwsh "" word (pwsh) ;
+: pwsh
+    "" word (pwsh)
+    ;
+    last :: safe=False
     // ( <command> -- result-dict ) Run remaining TIB text in PowerShell.
-last :: safe=False
 
 code (bash)
     import os
@@ -792,12 +813,14 @@ code (bash)
         "truncated": False,
     })
     end-code
+    last :: safe=False
     // ( command-line -- result-dict ) Execute a command script in Bash.
-last :: safe=False
 
-: bash "" word (bash) ;
+: bash
+    "" word (bash)
+    ;
+    last :: safe=False
     // ( <command> -- result-dict ) Run remaining TIB text in Bash.
-last :: safe=False
 
 code (sudo)
     import os
@@ -886,15 +909,18 @@ code (sudo)
         "truncated": False,
     })
     end-code
+    last :: safe=False
     // ( command-line -- result-dict ) Execute a command script with sudo in Bash.
-last :: safe=False
 
-: sudo "" word (sudo) ;
+: sudo
+    "" word (sudo)
+    ;
+    last :: safe=False
     // ( <command> -- result-dict ) Run remaining TIB text with sudo.
-last :: safe=False
 
-
-\ --- 9. Windows Dialogs ---
+\ =====================================================================
+\ 9. Windows Dialogs
+\ =====================================================================
 
 code Windows-Message-Box
     import subprocess
@@ -935,13 +961,14 @@ code Windows-Message-Box
     r = subprocess.run([ps_path, "-NoProfile", "-NonInteractive", "-Command", ps], **kwargs)
     vm.push({"exit_code": r.returncode, "stdout": r.stdout.strip(), "stderr": r.stderr.strip()})
     end-code
+    last :: safe=True
     // ( message-string title-string buttons-string -- result-dict ) Display a top-most Windows dialog with a selectable button set; stdout is the clicked button name.
     /// Buttons string options: "OK", "OKCancel", "YesNo", "YesNoCancel", "RetryCancel", "AbortRetryIgnore" (case-sensitive).
     /// Example: s" Continue?" s" Confirm" s" YesNo" Windows-Message-Box .  ( result dict; stdout is "Yes" or "No" )
-last :: safe=True
 
-
-\ --- 10. External Notifications (LINE) ---
+\ =====================================================================
+\ 10. External Notifications (LINE)
+\ =====================================================================
 
 code line-notify
     import os
@@ -1020,11 +1047,12 @@ code line-notify
     except Exception as e:
         vm.push({"status_code": None, "error": f"{type(e).__name__}: {e}", "response": None})
     end-code
+    last :: safe=False
     // ( message-string -- result-dict ) Push a text message to user's LINE account via LINE Messaging API.
     /// Reads LINE_CHANNEL_ACCESS_TOKEN and LINE_USER_ID from environment (.env), and integrations.line_endpoint / integrations.line_disabled from config.yaml.
     /// If integrations.line_disabled is true, prepares payload without sending (status_code=200, disabled=True).
     /// Example: s" Build completed successfully!" line-notify .
-last :: safe=False
+
 code (md)
     import os
     import sys
@@ -1128,9 +1156,9 @@ code (md)
         print(f"[md] 已輸出 Markdown 並以預設瀏覽器開啟 HTML 預覽: {html_path}")
     except Exception as e:
         print(f"[md] 開啟瀏覽器預覽失敗: {e}")
-end-code
-// ( text -- ) Render Markdown text string from TOS as styled HTML with Mermaid diagram support in default browser.
-last :: safe=True
+    end-code
+    last :: safe=True
+    // ( text -- ) Render Markdown text string from TOS as styled HTML with Mermaid diagram support in default browser.
 
 code md
     raw = vm.input.rest().strip()
@@ -1183,6 +1211,6 @@ code md
 
     vm.push(text)
     yield from vm.call(vm.tick("(md)"))
-end-code
-// ( <text> -- ) Read remaining TIB text (or last Q&A turn if TIB is empty) and render via (md).
-last :: safe=True
+    end-code
+    last :: safe=True
+    // ( <text> -- ) Read remaining TIB text (or last Q&A turn if TIB is empty) and render via (md).

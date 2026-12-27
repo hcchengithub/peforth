@@ -1,7 +1,9 @@
 \ herdr.f - Herdr multi-pane integration vocabulary
 \ peforth 2.1.0
 
-\ --- 1. Pane Context & Identification ---
+\ =====================================================================
+\ 1. Pane Context & Identification
+\ =====================================================================
 
 code herdr-current-pane
     import json
@@ -24,8 +26,8 @@ code herdr-current-pane
         data = json.loads(completed.stdout)
         vm.push(data["result"]["pane"]["pane_id"])
     end-code
-    // ( -- pane-id ) Resolve and verify this process's live Herdr pane context.
     last :: safe=True
+    // ( -- pane-id ) Resolve and verify this process's live Herdr pane context.
 
 code herdr-set-pane-id
     import json
@@ -71,19 +73,15 @@ code herdr-set-pane-id
             herdr_json(["pane", "rename", pane_id, "--clear"])
     vm.push({"action": mode, "workspace_id": workspace_id, "pane_ids": pane_ids})
     end-code
+    last :: safe=True
     // ( mode -- result ) Set or clear pane names in current Herdr workspace.
+
+: herdr-show-pane-id // ( -- ) Set each pane name in current Herdr workspace to its pane ID.
+    s" show" herdr-set-pane-id stringify . cr ;
     last :: safe=True
 
-: herdr-show-pane-id ( -- )
-    s" show" herdr-set-pane-id stringify . cr
-    ;
-    // ( -- ) Set each pane name in current Herdr workspace to its pane ID.
-    last :: safe=True
-
-: herdr-clear-pane-id ( -- )
-    s" clear" herdr-set-pane-id stringify . cr
-    ;
-    // ( -- ) Clear custom names from all panes in current Herdr workspace.
+: herdr-clear-pane-id // ( -- ) Clear custom names from all panes in current Herdr workspace.
+    s" clear" herdr-set-pane-id stringify . cr ;
     last :: safe=True
 
 code herdr-set-tab-id
@@ -133,22 +131,20 @@ code herdr-set-tab-id
             herdr_json(["tab", "rename", tid, default_label])
     vm.push({"action": mode, "workspace_id": workspace_id, "tab_ids": tab_ids})
     end-code
+    last :: safe=True
     // ( mode -- result ) Set or clear tab names in current Herdr workspace.
+
+: herdr-show-tab-id // ( -- ) Set each tab name in current Herdr workspace to its tab ID.
+    s" show" herdr-set-tab-id stringify . cr ;
     last :: safe=True
 
-: herdr-show-tab-id ( -- )
-    s" show" herdr-set-tab-id stringify . cr
-    ;
-    // ( -- ) Set each tab name in current Herdr workspace to its tab ID.
+: herdr-clear-tab-id // ( -- ) Clear custom names from all tabs in current Herdr workspace.
+    s" clear" herdr-set-tab-id stringify . cr ;
     last :: safe=True
 
-: herdr-clear-tab-id ( -- )
-    s" clear" herdr-set-tab-id stringify . cr
-    ;
-    // ( -- ) Clear custom names from all tabs in current Herdr workspace.
-    last :: safe=True
-
-\ --- 2. Read-Only Screen Inspection ---
+\ =====================================================================
+\ 2. Read-Only Screen Inspection
+\ =====================================================================
 
 code herdr-screen-read
     import json
@@ -177,8 +173,8 @@ code herdr-screen-read
         raise KernelError(f"Herdr error: {completed.stderr.strip() or completed.stdout.strip()}")
     vm.push(completed.stdout)
     end-code
-    // ( pane-id [line-count] -- snapshot ) Read visible text; line-count defaults to 80.
     last :: safe=True
+    // ( pane-id [line-count] -- snapshot ) Read visible text; line-count defaults to 80.
 
 code herdr-screen-tail
     import json
@@ -207,10 +203,12 @@ code herdr-screen-tail
         raise KernelError(f"Herdr error: {completed.stderr.strip() or completed.stdout.strip()}")
     vm.push(completed.stdout)
     end-code
-    // ( pane-id [line-count] -- snapshot ) Read recent unwrapped output; line-count defaults to 80.
     last :: safe=True
+    // ( pane-id [line-count] -- snapshot ) Read recent unwrapped output; line-count defaults to 80.
 
-\ --- 3. Mutating Screen Operations (Unsafe: triggers security approval under untrusted AI task) ---
+\ =====================================================================
+\ 3. Mutating Screen Operations (Unsafe: triggers security approval under untrusted AI task)
+\ =====================================================================
 
 code herdr-screen-send-text
     import json
@@ -237,8 +235,8 @@ code herdr-screen-send-text
         raise KernelError(f"Herdr error: {completed.stderr.strip() or completed.stdout.strip()}")
     vm.push({"pane_id": pane_id, "operation": "send_text", "text": text, "success": True})
     end-code
-    // ( pane-id text -- result ) Send text to the selected pane.
     last :: safe=False
+    // ( pane-id text -- result ) Send text to the selected pane.
 
 code herdr-screen-send-keys
     import json
@@ -271,8 +269,8 @@ code herdr-screen-send-keys
         raise KernelError(f"Herdr error: {completed.stderr.strip() or completed.stdout.strip()}")
     vm.push({"pane_id": pane_id, "operation": "send_keys", "keys": keys, "success": True})
     end-code
-    // ( pane-id keys -- result ) Send key names to the selected pane.
     last :: safe=False
+    // ( pane-id keys -- result ) Send key names to the selected pane.
 
 code herdr-screen-run
     import json
@@ -299,10 +297,12 @@ code herdr-screen-run
         raise KernelError(f"Herdr error: {completed.stderr.strip() or completed.stdout.strip()}")
     vm.push({"pane_id": pane_id, "operation": "run", "command": command, "success": True})
     end-code
-    // ( pane-id command -- result ) Run a command in the selected pane.
     last :: safe=False
+    // ( pane-id command -- result ) Run a command in the selected pane.
 
-\ --- Human-facing Herdr Natural Language Macros ---
+\ =====================================================================
+\ 4. Human-facing Herdr Natural Language Macros
+\ =====================================================================
 
 code (herdr-prompt)
     text = vm.pop()
@@ -314,15 +314,16 @@ code (herdr-prompt)
         "and summarize the observed state or result.\n\n"
         f"Request:\n{text.strip()}"
     )
-    end-code last :: safe=True
+    end-code
+    last :: safe=True
     // ( str -- prompt ) Build an isolated sub-agent prompt for a Herdr natural-language request.
+    /// The prompt asks an isolated sub-agent to follow the herdr skill; it is not itself a pane-control primitive.
 
-: (herdr) ( str -- response )
-    (herdr-prompt) none swap false (subagent)
-    ; last :: safe=True
-    // ( str -- response ) Execute a Herdr natural-language request via an isolated sub-agent and return its response.
+: (herdr) // ( str -- response ) Execute a Herdr natural-language request via an isolated sub-agent and return its response.
+    (herdr-prompt) none swap false (subagent) ;
+    last :: safe=True
 
-: herdr:
+: herdr: // ( <request> -- ) Stream a natural-language Herdr request via an isolated sub-agent using herdr.f words.
     "" word (herdr-prompt)
     none swap
     (ai-monotonic-time) >t
@@ -331,7 +332,6 @@ code (herdr-prompt)
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-	last :: safe=True
-	last :: nokia2_after_seconds=30
-
-    // ( <request> -- ) Stream a natural-language Herdr request via an isolated sub-agent using herdr.f words.
+    last :: safe=True
+    last :: nokia2_after_seconds=30
+    /// AI discovery: routes natural-language requests through an isolated sub-agent; use direct herdr-* words when exact pane or workspace operations are specified.

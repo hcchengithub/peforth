@@ -370,9 +370,9 @@ code repl
         if callable(_print_exit):
             _print_exit(vm)
     end-code
+    last :: safe=True
     // ( -- ) Start interactive peforth REPL loop.
     /// Run interactive prompt loop in chat mode (chat>) or Forth mode (>) until bye or EOF.
-    last :: safe=True
 
 code ?cli
     import os
@@ -554,7 +554,7 @@ belong to that Forth input.""", file=file)
     if (interactive or not load_files) and not entered_repl and not vm.host.get("exit_requested"):
         yield from vm.call(vm.tick("repl"))
     end-code
+    last :: safe=True
     // ( -- ) Dispatch command-line arguments or start interactive REPL.
     /// Parses vm.host['argv'] for -h, -i, -l, -e, and starts REPL if requested.
-    last :: safe=True
 

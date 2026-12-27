@@ -1,14 +1,18 @@
 \ ai.f - AI Extension Vocabulary for Project K
 \ Project K 2.1.0
 
-\ --- 1. Install AI Security Guard ---
+\ =====================================================================
+\ 1. Install AI Security Guard
+\ =====================================================================
 
-<py>
-import ai
-ai.install_security_guard(vm)
-</py>
+    <py>
+        import ai
+        ai.install_security_guard(vm)
+    </py>
 
-\ --- 2. Task Approval & Management Words ---
+\ =====================================================================
+\ 2. Task Approval & Management Words
+\ =====================================================================
 
 code trust-task
     import ai
@@ -20,9 +24,9 @@ code trust-task
     trusted.add(task)
     print(f"[Security] Task {id(task):x} is now trusted for this execution.")
     end-code immediate
+    last :: safe=True
     // ( -- ) Trust the pending AI task for its remaining lifetime.
     /// Whitelist the task so all subsequent words execute without security review pauses.
-    last :: safe=True
 
 code trust-next
     import ai
@@ -36,9 +40,9 @@ code trust-next
     vm.host['pre_trust_next_ai_task'] = True
     print("[Security] Next AI task will be pre-trusted for this execution.")
     end-code immediate
+    last :: safe=True
     // ( -- ) Pre-trust the next AI task for batch or headless execution.
     /// Raises KernelError if a task is already pending review. One-shot: automatically cleared after next AI task starts.
-    last :: safe=True
 
 code (cancel)
     import ai
@@ -58,8 +62,8 @@ code (cancel)
     else:
         pass
     end-code
+    last :: safe=True
     // ( -- ) Stop the pending or active AI task.
-last :: safe=True
 
 code cancel
     import ai
@@ -79,14 +83,16 @@ code cancel
     else:
         print("No active AI task to stop.")
     end-code immediate
+    last :: safe=True
     // ( -- ) Cancel the pending or active AI task immediately.
     /// Abort the task and remove it from active, paused, and trusted task tracking.
-last :: safe=True
 
 
 
 
-\ --- 3. REPL Mode Switching (chat / forth) ---
+\ =====================================================================
+\ 3. REPL Mode Switching (chat / forth)
+\ =====================================================================
 
 code chat
     import os, ai
@@ -102,15 +108,15 @@ code chat
     vm.host["repl_mode"] = "chat"
     print("Switched to chat mode (chat>). Type '/forth' to return to Forth mode.")
     end-code
-    // ( -- ) Switch REPL to chat mode (chat>).
     last :: safe=True
+    // ( -- ) Switch REPL to chat mode (chat>).
 
 code forth
     vm.host["repl_mode"] = "forth"
     print("Switched to Forth mode (>). Type 'chat' to return to chat mode.")
     end-code
-    // ( -- ) Switch REPL to Forth mode (>).
     last :: safe=True
+    // ( -- ) Switch REPL to Forth mode (>).
 
 code model
     line = vm.input.read(until="\n") if "\n" in vm.input.remaining else vm.input.rest()
@@ -128,38 +134,40 @@ code model
     ok, msg = ai.apply_stateless_provider(vm, spec)
     print(msg)
     end-code
+    last :: safe=True
     // ( [<spec>] -- ) Switch active Stateless model/provider or inspect available profiles.
     /// Usage: model Gemini 3.8 Flash, Medium
     /// Usage: model  (lists active and available models)
-    last :: safe=True
 
-<py>
-import os, ai
-ai.load_dotenv()
-if ai.has_valid_api_key(vm):
-    vm.host.setdefault("repl_mode", "chat")
-else:
-    vm.host["repl_mode"] = "forth"
-</py>
+    <py>
+        import os, ai
+        ai.load_dotenv()
+        if ai.has_valid_api_key(vm):
+            vm.host.setdefault("repl_mode", "chat")
+        else:
+            vm.host["repl_mode"] = "forth"
+    </py>
 
 code list-skills
     import ai
     names, _ = ai.load_skills_manifest(ai.get_skills_dir(vm))
     vm.push(" ".join(names))
     end-code
-    // ( -- names-string ) Return a space-separated list of sorted skill names.
     last :: safe=True
+    // ( -- names-string ) Return a space-separated list of sorted skill names.
 
 
-\ --- 3.5 System Info & Shell Execution Primitives ---
+\ =====================================================================
+\ 3.5 System Info & Shell Execution Primitives
+\ =====================================================================
 
 code (ai-tool-error)
     message = vm.pop()
     vm.push({"exit_code": None, "stdout": "", "stderr": "", "timed_out": False,
              "truncated": False, "error": str(message)})
     end-code
-    // ( message -- result ) Build a normalized local tool error result.
     last :: safe=True
+    // ( message -- result ) Build a normalized local tool error result.
 
 code system_info
     import ai
@@ -169,12 +177,14 @@ code system_info
         vm.host["system_info"] = info
     vm.push(info)
     end-code
+    last :: safe=True
     // ( -- info ) Return host environment snapshot including OS, paths, Python/venv, shells, and peforth config env vars.
     /// Includes cwd, source_path (PEFORTH_SOURCE_PATH repo checkout), runtime_path, runtime_latest, runtime_loaded, runtime_stale, python, venv, shells, wsl, and config (PEFORTH_*, OPENAI_*, HERDR_*).
-    last :: safe=True
 
 
-\ --- 3.4 Local Source -> Runtime Update ---
+\ =====================================================================
+\ 3.4 Local Source -> Runtime Update
+\ =====================================================================
 
 code update
     import os
@@ -249,11 +259,11 @@ code update
     print(" Remote updates are intentionally separate; update never fetches or pulls GitHub.")
     print("=" * 72)
     end-code
+    last :: safe=False
     // ( -- ) Synchronize the local Git-tracked source repository into this runtime, then hot-reload supported Forth extensions.
     /// Includes uncommitted edits to tracked files. Never fetches/pulls, deletes runtime-only files, or overwrites runtime settings and user data.
     /// Python changes and non-whitelisted startup/core files are reported as requiring restart.
     /// Hot-reload whitelist: auxiliary.f, ai.f, herdr.f, office.f, repl.f.
-    last :: safe=False
 
 
 code run_pwsh
@@ -273,8 +283,8 @@ code run_pwsh
         [pwsh["path"], "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
         input_text=script))
     end-code
-    // ( script-string -- result ) Run a PowerShell script without profiles.
     last :: safe=False
+    // ( script-string -- result ) Run a PowerShell script without profiles.
 
 code run_bash
     import ai
@@ -302,8 +312,8 @@ code run_bash
         argv = [bash["path"], "--noprofile", "--norc", "-s"]
     vm.push(ai._run_process(argv, input_text=script))
     end-code
-    // ( script-string -- result ) Run a Bash script.
     last :: safe=False
+    // ( script-string -- result ) Run a Bash script.
 
 code run_curl
     import ai
@@ -320,8 +330,8 @@ code run_curl
         return
     vm.push(ai._run_process([curl["path"], *arguments]))
     end-code
-    // ( argument-list -- result ) Run curl with arguments passed directly.
     last :: safe=False
+    // ( argument-list -- result ) Run curl with arguments passed directly.
 
 code run_http
     import ai
@@ -351,11 +361,13 @@ code run_http
         return
     vm.push(ai._http_request(url, method=method, headers=headers, body=body))
     end-code
-    // ( request-mapping -- response ) Send an HTTP/HTTPS request using urllib.
     last :: safe=False
+    // ( request-mapping -- response ) Send an HTTP/HTTPS request using urllib.
 
 
-\ --- 4. Core AI Words: (ai), ai:, AI: ---
+\ =====================================================================
+\ 4. Core AI Words: (ai), ai:, AI:
+\ =====================================================================
 
 code (ai-monotonic-time)
     import time
@@ -375,7 +387,7 @@ code (ai)
         raise KernelError("(ai) expects a boolean stream flag on stack")
     yield from ai.ai_turn(vm, prompt, stream_response)
     end-code
-	last :: safe=True
+    last :: safe=True
     // ( prompt stream? -- [response] ) Core AI turn generator.
     /// Send prompt to AI assistant. If stream? is True, stream reply to stdout.
     /// If stream? is False, push the full reply string onto the data stack.
@@ -411,7 +423,7 @@ code answer
 
 
 
-: ai:
+: ai: // ( <prompt> -- ) Stream prompt to AI; play nokia2 if duration exceeds nokia2_after_seconds.
     "" word
     (ai-monotonic-time) >t
     true (ai)
@@ -421,18 +433,17 @@ code answer
     ; immediate
     last :: safe=True
     last :: nokia2_after_seconds=30
-    // ( <prompt> -- ) Stream prompt to AI; play nokia2 if duration exceeds nokia2_after_seconds.
 
-: AI:
+: AI: // ( <prompt> -- ) Stream prompt to AI and always play nokia2 chime upon completion.
     "" word true (ai) nokia2
-    ; immediate last :: safe=True
-    // ( <prompt> -- ) Stream prompt to AI and always play nokia2 chime upon completion.
+    ; immediate
+    last :: safe=True
 
-: steer
+: steer // ( <prompt> -- ) Stop pending AI task and redirect AI with new instructions.
     (cancel)
     "" word true (ai)
-    ; immediate last :: safe=True
-    // ( <prompt> -- ) Stop pending AI task and redirect AI with new instructions.
+    ; immediate
+    last :: safe=True
 
 
 code (with-model)
@@ -441,62 +452,62 @@ code (with-model)
         raise KernelError("(with-model) expects a non-empty model/profile string on TOS")
     vm.host.setdefault("ai_pending_turn_options", {})["model"] = model.strip()
     end-code
+    last :: safe=True
     // ( model-str -- ) Set the model/profile for the next AI task using only TOS.
     /// Stack-level one-shot modifier for model factories and Forth programs; consumed by (ai) or (subagent). Does not change the active provider.
-last :: safe=True
 
-: with-model BL word (with-model) ;
-    // ( <model-token> -- ) Read the next TIB token and set the model for the next AI task.
+: with-model // ( <model-token> -- ) Read the next TIB token and set the model for the next AI task.
+    BL word (with-model) ;
+    last :: safe=True
     /// User-facing parser: with-model openai-gpt-6.1-terra ai: Review the issue. For stack values use (with-model), not this word.
-last :: safe=True
 
 code with-reasoning
     import ai
     ai.set_pending_turn_option(vm, "reasoning")
     end-code
+    last :: safe=True
     // ( [effort-str] | <effort> -- ) Temporarily set reasoning effort (none/low/medium/high) for the next ai: or subagent: turn.
     /// Automatically resets after the turn completes.
-last :: safe=True
 
 code with-instruction
     import ai
     ai.set_pending_turn_option(vm, "instruction")
     end-code
+    last :: safe=True
     // ( [instruction-str] | <instruction> -- ) Temporarily set custom system instructions for the next ai: or subagent: turn.
     /// Automatically resets after the turn completes.
-last :: safe=True
 
 code with-tools
     import ai
     ai.set_pending_turn_option(vm, "tools")
     end-code
+    last :: safe=True
     // ( [tools-spec] | <tools-spec> -- ) Temporarily set tool availability (e.g. 'none', 'all', or tool list) for the next ai: or subagent: turn.
     /// Automatically resets after the turn completes.
-last :: safe=True
 
 code with-timeline
     vm.host["ai_with_timeline"] = True
     end-code
+    last :: safe=True
     // ( -- ) One-shot modifier: causes next ai-context to reconstruct the complete timeline (including function calls and tool results) from diagnostics DB onto TOS without altering in-memory ai_messages.
-last :: safe=True
 
 code with-dstack
     opts = vm.host.setdefault("ai_pending_turn_options", {})
     opts["with_dstack"] = True
     end-code
+    last :: safe=True
     // ( -- ) One-shot modifier: allow a non-empty data stack for the next ai: turn without the suspend check.
     /// Without it, a non-empty data stack suspends the AI turn; use .s to inspect, then resume or cancel.
-    last :: safe=True
 
 code with-aside
     opts = vm.host.setdefault("ai_pending_turn_options", {})
     opts["aside"] = True
     end-code
+    last :: safe=True
     // ( -- ) One-shot modifier: run the next ai: turn as a read-only aside using a copy of current context without modifying the session.
     /// Automatically resets after the turn completes.
-last :: safe=True
 
-: aside:
+: aside: // ( <prompt> -- ) Ask an off-the-record aside question using current context without modifying the session; supports with-* prefixes.
     with-aside
     "" word
     (ai-monotonic-time) >t
@@ -505,12 +516,11 @@ last :: safe=True
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-    // ( <prompt> -- ) Ask an off-the-record aside question using current context without modifying the session; supports with-* prefixes.
+    last :: safe=True
+    last :: nokia2_after_seconds=30
     /// Borrows a read-only copy of the current session context without appending to or altering session history.
     /// Primarily used to reuse an existing session as a fixed context/template for running batch programs
     /// (e.g., `f -e s" <session_id>" (ai-use) aside: <prompt>`).
-' aside: :: nokia2_after_seconds=30
-last :: safe=True
 
 code (subagent)
     import ai
@@ -525,12 +535,12 @@ code (subagent)
         raise KernelError("(subagent) expects options dict or None on stack")
     yield from ai.ai_subagent_turn(vm, prompt, stream_response, options=options)
     end-code
+    last :: safe=True
     // ( options prompt stream? -- [response] ) Isolated one-shot Sub-agent turn generator.
     /// Runs an ephemeral task with isolated context, leaving main session history untouched.
     /// Options dict (or None) may specify: model, instruction, tools, reasoning.
-last :: safe=True
 
-: subagent:
+: subagent: // ( <prompt> -- ) Stream prompt to an isolated one-shot Sub-agent; supports with-* prefixes.
     none "" word
     (ai-monotonic-time) >t
     true (subagent)
@@ -538,13 +548,14 @@ last :: safe=True
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-	last :: nokia2_after_seconds=30
-	last :: safe=True
-    // ( <prompt> -- ) Stream prompt to an isolated one-shot Sub-agent; supports with-* prefixes.
+    last :: safe=True
+    last :: nokia2_after_seconds=30
     /// Runs in complete isolation: neither reads prior conversation history nor modifies the current session context.
     /// Primarily used to execute standalone AI tasks inside Forth words (use `(subagent)` to capture the reply on the stack).
 
-\ --- 6. Vision & Desktop Capture Words ---
+\ =====================================================================
+\ 6. Vision & Desktop Capture Words
+\ =====================================================================
 
 code desktop-capture
     import ai
@@ -553,9 +564,9 @@ code desktop-capture
     print(json.dumps(meta, ensure_ascii=False))
     vm.push(meta["path"])
     end-code
+    last :: safe=True
     // ( -- path-string ) Capture a DPI-aware live Windows desktop screenshot sized for AI inspection.
     /// Saves a unique JPEG in TEMP, prints capture metadata JSON, and pushes the file path.
-    last :: safe=True
 
 code desktop-capture-region
     import ai
@@ -568,9 +579,9 @@ code desktop-capture-region
     print(json.dumps(meta, ensure_ascii=False))
     vm.push(meta["path"])
     end-code
+    last :: safe=True
     // ( x y width height -- path-string ) Capture a pixel or normalized (0.0..1.0) region of the live Windows desktop.
     /// Saves a unique JPEG in TEMP, prints capture metadata JSON, and pushes the file path.
-    last :: safe=True
 
 code ai-image-url
     from urllib.parse import urlsplit
@@ -597,8 +608,8 @@ code ai-image-url
         vm.host.pop("ai_image_url_once", None)
         vm.host.pop("ai_isolated_session_once", None)
     end-code
-    // ( prompt-string image-url-string stream? -- [response-string] ) Send a remote image URL to AI.
     last :: safe=True
+    // ( prompt-string image-url-string stream? -- [response-string] ) Send a remote image URL to AI.
 
 code ai-image-file
     import ai
@@ -622,8 +633,8 @@ code ai-image-file
         vm.host.pop("ai_image_url_once", None)
         vm.host.pop("ai_isolated_session_once", None)
     end-code
-    // ( prompt-string file-path-string stream? -- [response-string] ) Send a local image file as a Data URI to AI.
     last :: safe=True
+    // ( prompt-string file-path-string stream? -- [response-string] ) Send a local image file as a Data URI to AI.
 
 code ai-screen
     import ai
@@ -644,9 +655,9 @@ code ai-screen
     vm.push(stream_response)
     yield from vm.call(vm.tick("ai-image-file"))
     end-code
+    last :: safe=True
     // ( prompt-string [stream?] -- [response-string] ) Capture the live Windows desktop and inspect it with ai-image-file in one step.
     /// Captures full DPI-aware virtual desktop as TEMP JPEG, prints metadata JSON, and passes to vision model.
-    last :: safe=True
 
 code ai-screen-region
     import ai
@@ -671,12 +682,14 @@ code ai-screen-region
     vm.push(stream_response)
     yield from vm.call(vm.tick("ai-image-file"))
     end-code
+    last :: safe=True
     // ( prompt-string x y width height [stream?] -- [response-string] ) Capture a live desktop region and inspect it with ai-image-file in one step.
     /// Coordinates (x y width height) accept pixel integers or normalized floats (0.0..1.0).
     /// Captures DPI-aware region as TEMP JPEG, prints metadata JSON, and passes to vision model.
-    last :: safe=True
 
-\ --- 7. Session Store & Local SQLite Mirror Words ---
+\ =====================================================================
+\ 7. Session Store & Local SQLite Mirror Words
+\ =====================================================================
 
 code (ai-sessions)
     import ai
@@ -687,8 +700,8 @@ code (ai-sessions)
         "local": local_rows,
     })
     end-code
-    // ( -- dict ) Return remote (local SQLite mirror) and local diagnostic sessions as {"remote": [...], "local": [...]}.
     last :: safe=True
+    // ( -- dict ) Return remote (local SQLite mirror) and local diagnostic sessions as {"remote": [...], "local": [...]}.
 
 code ai-sessions
     import ai
@@ -758,8 +771,8 @@ code ai-sessions
             print(f"     {ai._format_time(row.get('created_at'))} ~ {ai._format_time(row.get('last_active_at'))}")
             print(f"     Turns: {turns}\t{sid}\n")
     end-code
-    // ( [<count>] -- ) List remote (local mirror) and local AI sessions (default 15 each; 0 = all).
     last :: safe=True
+    // ( [<count>] -- ) List remote (local mirror) and local AI sessions (default 15 each; 0 = all).
 
 code ai-sync
     import ai
@@ -771,9 +784,9 @@ code ai-sync
         f"({stats['total']} remote)."
     )
     end-code
+    last :: safe=True
     // ( -- ) Incrementally synchronize remote AI sessions into the local SQLite mirror.
     /// Fetches remote session metadata, downloads items only for new or updated sessions, and prints a brief sync summary.
-    last :: safe=True
 
 code (ai-status)
     import ai
@@ -904,15 +917,13 @@ code (ai-status)
 
     raise RuntimeError("(ai-status) expects an empty selector, session number, or session ID.")
     end-code
-    // ( selector -- ) Show details for the current or specified remote/local AI session from stack.
     last :: safe=True
+    // ( selector -- ) Show details for the current or specified remote/local AI session from stack.
 
-: ai-status
+: ai-status // ( [<id>] -- ) Show details for the current or specified remote/local AI session.
     BL word
     (ai-status)
-    ;
-    // ( [<id>] -- ) Show details for the current or specified remote/local AI session.
-    last :: safe=True
+    ; last :: safe=True
 
 code (ai-use)
     import ai
@@ -1190,7 +1201,7 @@ code (ai-cleanup-prompt)
     last :: safe=True
     // ( str -- prompt ) Build an isolated sub-agent prompt for an ai-cleanup: natural-language request.
 
-: ai-cleanup:
+: ai-cleanup: // ( <request> -- ) Clean up matching remote or local AI sessions via an isolated sub-agent using natural language.
     "" word (ai-cleanup-prompt)
     none swap
     (ai-monotonic-time) >t
@@ -1199,25 +1210,21 @@ code (ai-cleanup-prompt)
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-	last :: nokia2_after_seconds=30
-	last :: safe=True
-    // ( <request> -- ) Clean up matching remote or local AI sessions via an isolated sub-agent using natural language.
+    last :: safe=True
+    last :: nokia2_after_seconds=30
 
 code (ai-context)
     import ai
     vm.push(ai.get_ai_context(vm))
-    end-code
-    last :: safe=True
+    end-code last :: safe=True
     // ( -- dict ) Push the current AI session context dict.
     /// Supports 'with-timeline' modifier to reconstruct the full tool execution timeline (function calls and results) from diagnostics DB onto TOS without altering in-memory ai_messages.
     /// In Stateful mode, checks freshness, syncs with remote if needed, and returns ordered raw items from local mirror.
     /// In Stateless mode, returns the active in-memory messages list (or full timeline if with-timeline was specified).
 
-: ai-context
+: ai-context // ( -- dict ) Push the current AI session context dict.
     (ai-context)
-    ;
-    last :: safe=True
-    // ( -- dict ) Push the current AI session context dict.
+    ; last :: safe=True
     /// Supports 'with-timeline' modifier to reconstruct the full tool execution timeline (function calls and results) from diagnostics DB onto TOS without altering in-memory ai_messages.
     /// In Stateful mode, checks freshness, syncs with remote if needed, and returns ordered raw items from local mirror.
     /// In Stateless mode, returns the active in-memory messages list (or full timeline if with-timeline was specified).
@@ -1230,35 +1237,34 @@ code (ai-session-context)
         selector = int(selector)
     vm.push(ai.get_ai_session_context(vm, selector))
     end-code
+    last :: safe=True
     // ( selector -- dict ) Push the AI session context dict for the specified session (number, ID, or prefix).
     /// Supports 'with-timeline' modifier to reconstruct full tool execution history from diagnostics DB without polluting in-memory messages.
     /// Example: with-timeline s" local_6481a9b2709a480b" (ai-session-context) stringify clipboard! \ Export full session JSON with tool timeline to clipboard
-    last :: safe=True
 
-: ai-session-context
+: ai-session-context // ( <id> -- dict ) Push the AI session context dict for the specified session ID or number from next word.
     BL word
     (ai-session-context)
     ;
-    // ( <id> -- dict ) Push the AI session context dict for the specified session ID or number from next word.
+    last :: safe=True
     /// Supports 'with-timeline' modifier to reconstruct full tool execution history from diagnostics DB without polluting in-memory messages.
     /// Example: with-timeline ai-session-context local_6481a9b2709a480b stringify clipboard! \ Export full session JSON with tool timeline to clipboard
-    last :: safe=True
 
 code ai-distill
     import ai
     vm.push(ai.distill_context_to_text(vm.pop()))
     end-code
-    // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
     last :: safe=True
+    // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
 
 code (ai-merge)
     import ai
     opts = vm.pop()
     vm.push(ai.merge_local_diagnostic_db(vm, opts))
     end-code
+    last :: safe=False
     // ( path-or-options-dict -- summary-dict ) Idempotently merge a peforth diagnostics SQLite file or directory into the local DB.
     /// Rejects cross-project databases (e.g. chatlkk_cli).
-    last :: safe=False
 
 code ai-merge
     import ai
@@ -1288,8 +1294,8 @@ code ai-merge
         f"turns={skipped.get('turns', 0)}, timeline={skipped.get('timeline', 0)}, contents={skipped.get('contents', 0)}"
     )
     end-code
-    // ( <path.sqlite3|dir> [--dry-run] -- ) Merge external peforth diagnostics DB(s) into the local DB (rejects cross-project DBs).
     last :: safe=False
+    // ( <path.sqlite3|dir> [--dry-run] -- ) Merge external peforth diagnostics DB(s) into the local DB (rejects cross-project DBs).
 
 
 code (ai-backup)
@@ -1303,12 +1309,12 @@ code (ai-backup)
     for r in results:
         print(f"Backup verified: {r['destination']} ({r['size']:,} bytes)")
     end-code
+    last :: safe=True
     // ( dest-dir|None -- ) Safely back up SQLite databases using online backup API with integrity checks.
     /// Uses sqlite3.Connection.backup() to create snapshot copies of active SQLite databases
     /// (sessions.sqlite3, ai-diagnostics.sqlite3). Runs PRAGMA integrity_check on backups and
     /// refuses to overwrite existing files. If TOS is None or empty string, resolves default
     /// backup directory via user.f discovery priority (OneDrive Documents -> Documents -> backups).
-    last :: safe=True
 
 code ai-backup
     import shlex
@@ -1323,12 +1329,12 @@ code ai-backup
     vm.push(dest)
     yield from vm.call(vm.tick("(ai-backup)"))
     end-code
+    last :: safe=True
     // ( [destination-directory] -- ) Command-line wrapper for (ai-backup). Refuses to overwrite.
     /// Parses destination directory from TIB. When omitted, resolves default backup directory
     /// via user.f discovery priority (OneDrive Documents -> Documents -> backups).
     /// Example: ai-backup
     /// Example: ai-backup D:\Backups
-    last :: safe=True
 
 code (snip)
     import ai
@@ -1337,7 +1343,6 @@ code (snip)
     print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}); diagnostics were not deleted.")
     end-code
     last :: safe=True
-
     // ( -- ) Remove the last logical item from the current local Stateless conversation context.
     /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
     /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
@@ -1346,21 +1351,20 @@ code (snip)
 
 : snip // ( -- ) Remove last logical chat item, then print the remaining conversation.
     (snip) ai-context ai-distill . cr ;
-	last :: safe=True
+    last :: safe=True
     last :: session_mutator=True
     /// [session_mutator=True] Mutates local Stateless history only; guarded while an AI task is paused.
 
 \ (model) is the stack-level model word; model: is the user-facing timed facade.
-: (define-model-core) ( profile-key <core-name> -- )
+: (define-model-core) // ( profile-key <core-name> -- ) CREATE...DOES> a stack-level model word.
     create ,
     does> ( prompt stream? -- [response] )
     @ (with-model) (ai)
     ;
-    // ( profile-key <core-name> -- ) CREATE...DOES> a stack-level model word.
-    /// Child stores one profile key. Runtime reuses (with-model) then (ai); no separate provider-setting or prompt-injection implementation.
     last :: safe=True
+    /// Child stores one profile key. Runtime reuses (with-model) then (ai); no separate provider-setting or prompt-injection implementation.
 
-: (define-model-facade) ( core-xt <name:> -- )
+: (define-model-facade) // ( core-xt <name:> -- ) CREATE...DOES> a timed user-facing model facade.
     create ,
     does> ( <prompt> -- )
     @ >r
@@ -1371,36 +1375,34 @@ code (snip)
     [ ' ai: :> nokia2_after_seconds ] literal
     > if nokia2 then
     ;
-    // ( core-xt <name:> -- ) CREATE...DOES> a timed user-facing model facade.
     last :: safe=True
 
 \ Register single-turn model alias words from providers.yaml at load time without leaving a one-shot word in the dictionary.
-<py>
-import ai
-registered = set()
-for word_name, profile_key in ai.get_first_single_token_alias_profiles(vm):
-    core_name = f"({word_name[:-1]})"
-    if core_name not in vm.words:
-        vm.push(profile_key)
-        vm.dictate(f"(define-model-core) {core_name}")
-    core = vm.words[core_name]
-    core.safe = True
-    core.help = "( prompt stream? -- [response] ) Use this profile for one AI task via (with-model) and (ai)."
-    core.comment = f"Stack-level model word for profile '{profile_key}'. Uses current conversation; no chime."
-    if word_name not in vm.words:
-        vm.push(core)
-        vm.dictate(f"(define-model-facade) {word_name}")
-    w = vm.words[word_name]
-    w.immediate = True
-    w.safe = True
-    w.help = "( <prompt> -- ) Answer one task with this model, then return to the prior active model."
-    w.comment = (
-        f"User-facing timed facade for {core_name}, profile '{profile_key}'. "
-        "Reads the rest of the TIB, streams in the current conversation through its stack word, "
-        "and plays nokia2 only when elapsed time exceeds 30 seconds. "
-        "Not a subagent; provider is not changed persistently."
-    )
-    registered.add(word_name)
-vm.host["ai_alias_words"] = registered
-</py>
-
+    <py>
+    import ai
+    registered = set()
+    for word_name, profile_key in ai.get_first_single_token_alias_profiles(vm):
+        core_name = f"({word_name[:-1]})"
+        if core_name not in vm.words:
+            vm.push(profile_key)
+            vm.dictate(f"(define-model-core) {core_name}")
+        core = vm.words[core_name]
+        core.safe = True
+        core.help = "( prompt stream? -- [response] ) Use this profile for one AI task via (with-model) and (ai)."
+        core.comment = f"Stack-level model word for profile '{profile_key}'. Uses current conversation; no chime."
+        if word_name not in vm.words:
+            vm.push(core)
+            vm.dictate(f"(define-model-facade) {word_name}")
+        w = vm.words[word_name]
+        w.immediate = True
+        w.safe = True
+        w.help = "( <prompt> -- ) Answer one task with this model, then return to the prior active model."
+        w.comment = (
+            f"User-facing timed facade for {core_name}, profile '{profile_key}'. "
+            "Reads the rest of the TIB, streams in the current conversation through its stack word, "
+            "and plays nokia2 only when elapsed time exceeds 30 seconds. "
+            "Not a subagent; provider is not changed persistently."
+        )
+        registered.add(word_name)
+    vm.host["ai_alias_words"] = registered
+    </py>

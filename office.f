@@ -2,7 +2,9 @@
 \ peforth 2.1.0
 \ Supports: Outlook (mail, folders), with future extensible hooks for Excel, Word, etc.
 
-\ --- 1. Bootstrap & Prerequisite Checks ---
+\ =====================================================================
+\ 1. Bootstrap & Prerequisite Checks
+\ =====================================================================
 
 code (outlook-check-env)
     import sys
@@ -34,10 +36,13 @@ code (outlook-check-env)
             "pywin32 is not installed or accessible.\n"
             "Please install it via uv: uv pip install --python <venv-python> pywin32"
         )
-    end-code last :: safe=True
+    end-code
+    last :: safe=True
     // ( -- ) Verify Windows platform and pywin32 availability.
 
-\ --- 2. Deterministic Primitives (Layer 3) ---
+\ =====================================================================
+\ 2. Deterministic Primitives (Layer 3)
+\ =====================================================================
 
 code (outlook-folders)
     import sys
@@ -61,7 +66,8 @@ code (outlook-folders)
         vm.host["last_outlook_folders"] = folders
     except Exception as e:
         raise KernelError(f"Failed to access Outlook folders: {e}")
-    end-code last :: safe=True
+    end-code
+    last :: safe=True
     // ( -- ) List available Outlook mail folders.
 
 code (outlook)
@@ -189,12 +195,15 @@ code (outlook)
         print()
     if len(results) > 10:
         print(f"... and {len(results) - 10} more results stored in vm.host['last_outlook_result'].")
-    end-code last :: safe=True
+    end-code
+    last :: safe=True
     // ( payload_dict -- ) Search Outlook inbox using structured parameters.
     /// Input schema: {"keywords": [...], "sender": "...", "limit": 300, "days": 0, "subject_only": false}
     /// Fast sequential cursor search using win32com GetFirst/GetNext.
 
-\ --- 3. Prompt Adapter (Layer 2) ---
+\ =====================================================================
+\ 3. Prompt Adapter (Layer 2)
+\ =====================================================================
 
 code (outlook-prompt)
     import datetime
@@ -219,17 +228,19 @@ code (outlook-prompt)
         f"User Request:\n{text.strip()}\n"
     )
     vm.push(prompt)
-    end-code last :: safe=True
+    end-code
+    last :: safe=True
     // ( str -- prompt ) Construct isolated sub-agent prompt for Outlook requests.
 
-: (outlook-nl) ( str -- response )
-    (outlook-prompt) none swap false (subagent)
-    ; last :: safe=True
-    // ( str -- response ) Run an Outlook natural-language query via isolated sub-agent.
+: (outlook-nl) // ( str -- response ) Run an Outlook natural-language query via isolated sub-agent.
+    (outlook-prompt) none swap false (subagent) ;
+    last :: safe=True
 
-\ --- 4. NL Facade (Layer 1) ---
+\ =====================================================================
+\ 4. NL Facade (Layer 1)
+\ =====================================================================
 
-: outlook:
+: outlook: // ( <request> -- ) Query Outlook emails in natural language via an isolated sub-agent.
     "" word (outlook-prompt)
     none swap
     (ai-monotonic-time) >t
@@ -238,8 +249,5 @@ code (outlook-prompt)
     [ last literal ] :> nokia2_after_seconds
     > if nokia2 then
     ; immediate
-	last :: safe=True
-	last :: nokia2_after_seconds=30
-
-    // ( <request> -- ) Query Outlook emails in natural language via an isolated sub-agent.
-
+    last :: safe=True
+    last :: nokia2_after_seconds=30
