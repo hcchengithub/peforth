@@ -6141,6 +6141,227 @@ class TestHttpChatStreamErrorHandling(unittest.TestCase):
             self.assertNotIn(secret_key, payload_json or "")
             self.assertNotIn(secret_key, error_message or "")
 
+    def test_is_transient_network_error_classification(self):
+        import http.client
+        import io
+        import ssl
+        import urllib.error
+        import ai
+
+        self.assertTrue(
+            ai._is_transient_network_error(
+                urllib.error.URLError(ConnectionResetError(10054, "Connection reset by peer"))
+            )
+        )
+        self.assertTrue(ai._is_transient_network_error(http.client.RemoteDisconnected("closed")))
+        self.assertTrue(ai._is_transient_network_error(TimeoutError("timed out")))
+        self.assertTrue(ai._is_transient_network_error(ssl.SSLEOFError("EOF occurred")))
+        for code in (502, 503, 504):
+            err = urllib.error.HTTPError("https://api.example.invalid", code, "Transient", {}, io.BytesIO(b""))
+            try:
+                self.assertTrue(ai._is_transient_network_error(err))
+            finally:
+                err.close()
+
+        self.assertFalse(
+            ai._is_transient_network_error(
+                urllib.error.URLError(ConnectionRefusedError(10061, "Connection refused"))
+            )
+        )
+        for code in (400, 401, 404, 500):
+            err = urllib.error.HTTPError("https://api.example.invalid", code, "Permanent", {}, io.BytesIO(b""))
+            try:
+                self.assertFalse(ai._is_transient_network_error(err))
+            finally:
+                err.close()
+
+    def test_ai_turn_retries_transient_connection_reset_and_recovers(self):
+        import json
+        import sqlite3
+        import tempfile
+        import urllib.error
+        import ai
+        from diagnostic_log import DiagnosticLog
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+        class FakeStreamResp:
+            def __init__(self, lines):
+                self.status = 200
+                self._lines = [line.encode("utf-8") for line in lines]
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        attempts = []
+        sleeps = []
+
+        def fake_urlopen(req, timeout=300):
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                raise urllib.error.URLError(
+                    ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+                )
+            chunk = json.dumps({"choices": [{"delta": {"content": "Recovered after reset!"}, "finish_reason": "stop"}]})
+            return FakeStreamResp([f"data: {chunk}\n", "data: [DONE]\n"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "diag.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            diag = DiagnosticLog(db_path, environment=env)
+            try:
+                rid = diag.start_runtime(runtime_version="test")
+                vm.host["diagnostic_log"] = diag
+                vm.host["diagnostic_runtime_id"] = rid
+                profile = {
+                    "provider": "ExampleProvider",
+                    "endpoint": "https://api.example.invalid/v1",
+                    "model": "test-model",
+                    "reasoning": "none",
+                    "api_key_env": "TEST_PROVIDER_API_KEY",
+                }
+                with unittest.mock.patch.object(ai, "load_dotenv"), \
+                     unittest.mock.patch.object(ai, "init_diagnostics"), \
+                     unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+                     unittest.mock.patch.dict(os.environ, {"TEST_PROVIDER_API_KEY": "sk-test"}), \
+                     unittest.mock.patch.object(ai, "_sleep_interruptible", side_effect=sleeps.append), \
+                     unittest.mock.patch.object(ai, "_urlopen_interruptible", side_effect=fake_urlopen):
+                    list(ai.ai_turn(vm, "test prompt", stream_response=False))
+            finally:
+                diag.close()
+
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(sleeps, [ai._TRANSIENT_NETWORK_RETRY_DELAYS[0]])
+            self.assertEqual(vm.pop(), "Recovered after reset!")
+
+            conn = sqlite3.connect(str(db_path))
+            try:
+                retry_rows = conn.execute(
+                    "SELECT event_type, payload_json, error_type "
+                    "FROM timeline WHERE event_type = 'http_request_retry'"
+                ).fetchall()
+                fail_rows = conn.execute(
+                    "SELECT event_type FROM timeline WHERE event_type = 'http_request_failed'"
+                ).fetchall()
+            finally:
+                conn.close()
+
+            self.assertEqual(len(retry_rows), 1)
+            self.assertEqual(retry_rows[0][2], "URLError")
+            self.assertIn('"attempt": 1', retry_rows[0][1] or "")
+            self.assertEqual(fail_rows, [])
+
+    def test_ai_turn_exhausts_transient_retries_and_does_not_retry_connection_refused(self):
+        import io
+        import json
+        import urllib.error
+        import ai
+
+        profile = {
+            "provider": "ExampleProvider",
+            "endpoint": "https://api.example.invalid/v1",
+            "model": "test-model",
+            "reasoning": "none",
+            "api_key_env": "TEST_PROVIDER_API_KEY",
+        }
+
+        # 1. Persistent connection reset exhausts retries cleanly (1 + 2 = 3 attempts)
+        vm1 = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm1.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        attempts_reset = []
+        sleeps_reset = []
+
+        def always_reset(req, timeout=300):
+            attempts_reset.append(1)
+            raise urllib.error.URLError(ConnectionResetError(10054, "reset"))
+
+        with unittest.mock.patch.object(ai, "load_dotenv"), \
+             unittest.mock.patch.object(ai, "init_diagnostics"), \
+             unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+             unittest.mock.patch.dict(os.environ, {"TEST_PROVIDER_API_KEY": "sk-test"}), \
+             unittest.mock.patch.object(ai, "_sleep_interruptible", side_effect=sleeps_reset.append), \
+             unittest.mock.patch.object(ai, "_urlopen_interruptible", side_effect=always_reset):
+            list(ai.ai_turn(vm1, "test prompt", stream_response=False))
+
+        self.assertEqual(len(attempts_reset), 1 + len(ai._TRANSIENT_NETWORK_RETRY_DELAYS))
+        self.assertEqual(sleeps_reset, list(ai._TRANSIENT_NETWORK_RETRY_DELAYS))
+        self.assertIn("[AI Error] Network request failed:", vm1.pop())
+
+        # 2. ConnectionRefusedError fails fast without retrying
+        vm2 = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm2.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        attempts_refused = []
+        sleeps_refused = []
+
+        def always_refused(req, timeout=300):
+            attempts_refused.append(1)
+            raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+
+        with unittest.mock.patch.object(ai, "load_dotenv"), \
+             unittest.mock.patch.object(ai, "init_diagnostics"), \
+             unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+             unittest.mock.patch.dict(os.environ, {"TEST_PROVIDER_API_KEY": "sk-test"}), \
+             unittest.mock.patch.object(ai, "_sleep_interruptible", side_effect=sleeps_refused.append), \
+             unittest.mock.patch.object(ai, "_urlopen_interruptible", side_effect=always_refused):
+            list(ai.ai_turn(vm2, "test prompt", stream_response=False))
+
+        self.assertEqual(len(attempts_refused), 1)
+        self.assertEqual(sleeps_refused, [])
+        self.assertIn("[AI Error] Network request failed:", vm2.pop())
+
+        # 3. Transient HTTP 503 retries and recovers on next attempt
+        vm3 = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm3.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+
+        class FakeStreamResp:
+            def __init__(self, lines):
+                self.status = 200
+                self._lines = [line.encode("utf-8") for line in lines]
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        attempts_503 = []
+        sleeps_503 = []
+
+        def flaky_503(req, timeout=300):
+            attempts_503.append(1)
+            if len(attempts_503) == 1:
+                raise urllib.error.HTTPError(
+                    "https://api.example.invalid/v1/chat/completions",
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(b'{"error":{"message":"upstream unavailable"}}'),
+                )
+            chunk = json.dumps({"choices": [{"delta": {"content": "Recovered from 503!"}, "finish_reason": "stop"}]})
+            return FakeStreamResp([f"data: {chunk}\n", "data: [DONE]\n"])
+
+        with unittest.mock.patch.object(ai, "load_dotenv"), \
+             unittest.mock.patch.object(ai, "init_diagnostics"), \
+             unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+             unittest.mock.patch.dict(os.environ, {"TEST_PROVIDER_API_KEY": "sk-test"}), \
+             unittest.mock.patch.object(ai, "_sleep_interruptible", side_effect=sleeps_503.append), \
+             unittest.mock.patch.object(ai, "_urlopen_interruptible", side_effect=flaky_503):
+            list(ai.ai_turn(vm3, "test prompt", stream_response=False))
+
+        self.assertEqual(len(attempts_503), 2)
+        self.assertEqual(sleeps_503, [ai._TRANSIENT_NETWORK_RETRY_DELAYS[0]])
+        self.assertEqual(vm3.pop(), "Recovered from 503!")
+
     def test_context_length_recovery_works_through_real_http_chat_stream(self):
         import io
         import json

@@ -10,7 +10,9 @@ import _thread
 import atexit
 import contextlib
 from datetime import datetime, timezone
+import errno
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -20,6 +22,7 @@ import queue
 import random
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -229,6 +232,58 @@ def _urlopen_interruptible(req, timeout=60):
     if error:
         raise error[0]
     return result[0]
+
+
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({502, 503, 504})
+_TRANSIENT_NETWORK_RETRY_DELAYS = (1.0, 2.0)
+_TRANSIENT_WINERRORS = frozenset({10053, 10054, 10060})
+_TRANSIENT_ERRNOS = frozenset(
+    code
+    for code in (
+        getattr(errno, "ECONNRESET", None),
+        getattr(errno, "ECONNABORTED", None),
+        getattr(errno, "EPIPE", None),
+        getattr(errno, "ETIMEDOUT", None),
+    )
+    if code is not None
+)
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """Return True for pre-stream transient transport or gateway errors safe to retry."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _TRANSIENT_HTTP_STATUS_CODES
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ConnectionRefusedError):
+        return False
+    if isinstance(
+        reason,
+        (
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            TimeoutError,
+            http.client.RemoteDisconnected,
+            ssl.SSLEOFError,
+        ),
+    ):
+        return True
+    if isinstance(reason, OSError):
+        if getattr(reason, "winerror", None) in _TRANSIENT_WINERRORS:
+            return True
+        if getattr(reason, "errno", None) in _TRANSIENT_ERRNOS:
+            return True
+    return False
+
+
+def _sleep_interruptible(seconds: float) -> None:
+    """Sleep in 50ms slices so Esc / Ctrl+C interrupts promptly on Windows."""
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.05, remaining))
 
 
 def _iter_response_lines(response):
@@ -6159,6 +6214,7 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
     # Outer loop for handling multi-turn tool calling
     assistant_content = ""
     context_recovery_attempts = 0
+    transient_retry_attempts = 0
     try:
         while True:
             t0 = time.monotonic()
@@ -6192,11 +6248,41 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                         response = _http_chat_stream(base_url, api_key, model, outbound_messages, active_tools)
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 http_status = getattr(response, "status", 200)
+                transient_retry_attempts = 0
                 _log_event(vm, "http_response_received", turn_id=turn_id,
                            http_status=http_status, elapsed_ms=elapsed_ms)
             except urllib.error.HTTPError as e:
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 err_body = _read_http_error_body(e)
+                if (
+                    _is_transient_network_error(e)
+                    and transient_retry_attempts < len(_TRANSIENT_NETWORK_RETRY_DELAYS)
+                ):
+                    delay = _TRANSIENT_NETWORK_RETRY_DELAYS[transient_retry_attempts]
+                    transient_retry_attempts += 1
+                    _log_event(
+                        vm,
+                        "http_request_retry",
+                        turn_id=turn_id,
+                        http_status=e.code,
+                        elapsed_ms=elapsed_ms,
+                        payload={
+                            "model": model,
+                            "attempt": transient_retry_attempts,
+                            "max_retries": len(_TRANSIENT_NETWORK_RETRY_DELAYS),
+                            "delay_s": delay,
+                        },
+                        error=e,
+                    )
+                    if stream_response:
+                        sys.stdout.write(
+                            f"\n[AI] Transient HTTP {e.code} error; retrying "
+                            f"({transient_retry_attempts}/{len(_TRANSIENT_NETWORK_RETRY_DELAYS)}) "
+                            f"in {delay:g}s...\n"
+                        )
+                        sys.stdout.flush()
+                    _sleep_interruptible(delay)
+                    continue
                 is_ctx_err = _is_context_length_error(e.code, err_body)
                 if is_ctx_err and context_recovery_attempts < 1:
                     truncated_count = _truncate_latest_oversized_tool_results(messages)
@@ -6267,6 +6353,34 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 return
             except Exception as e:
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
+                if (
+                    _is_transient_network_error(e)
+                    and transient_retry_attempts < len(_TRANSIENT_NETWORK_RETRY_DELAYS)
+                ):
+                    delay = _TRANSIENT_NETWORK_RETRY_DELAYS[transient_retry_attempts]
+                    transient_retry_attempts += 1
+                    _log_event(
+                        vm,
+                        "http_request_retry",
+                        turn_id=turn_id,
+                        elapsed_ms=elapsed_ms,
+                        payload={
+                            "model": model,
+                            "attempt": transient_retry_attempts,
+                            "max_retries": len(_TRANSIENT_NETWORK_RETRY_DELAYS),
+                            "delay_s": delay,
+                        },
+                        error=e,
+                    )
+                    if stream_response:
+                        sys.stdout.write(
+                            f"\n[AI] Transient network error ({e}); retrying "
+                            f"({transient_retry_attempts}/{len(_TRANSIENT_NETWORK_RETRY_DELAYS)}) "
+                            f"in {delay:g}s...\n"
+                        )
+                        sys.stdout.flush()
+                    _sleep_interruptible(delay)
+                    continue
                 _log_event(vm, "http_request_failed", turn_id=turn_id,
                            elapsed_ms=elapsed_ms, error=e)
                 _log_subagent_end(failed_error=e)
