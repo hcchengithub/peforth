@@ -4139,37 +4139,18 @@ class TestSessionStoreAndSync(unittest.TestCase):
 class TestStatefulModelSwitching(unittest.TestCase):
     def test_stateful_refuses_stateless_only_provider_with_guidance(self):
         import ai
-        import json
-        from unittest.mock import patch
 
         vm = VM({"headless": True, "__file__dir__": str(HERE)})
-        session_id = "sess_stateful_123"
-        vm.host["ai_active_session_id"] = session_id
+        vm.host["ai_active_session_id"] = "sess_stateful_123"
         vm.host["ai_stateful_model"] = "gpt-6-luna"
-        captured = {}
 
-        class _FakeResp:
-            def __init__(self, body):
-                self._raw = json.dumps(body).encode("utf-8")
-            def read(self):
-                return self._raw
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-
-        def fake_api_request(method, path, payload=None, **kwargs):
-            captured.update(method=method, path=path, payload=payload)
-            return _FakeResp({"id": session_id, "agent": payload["agent"]})
-
-        with patch.object(ai, "_api_request", side_effect=fake_api_request):
-            ok, msg = ai.apply_stateless_provider(vm, "Google")
-
-        self.assertTrue(ok, msg)
-        self.assertEqual(vm.host.get("ai_active_session_id"), session_id)
-        self.assertEqual(captured["method"], "POST")
-        self.assertEqual(captured["path"], f"/sessions/{session_id}")
-        self.assertEqual(captured["payload"]["agent"]["model"], "Google")
+        ok, msg = ai.apply_stateless_provider(vm, "Google")
+        self.assertFalse(ok)
+        self.assertEqual(vm.host.get("ai_active_session_id"), "sess_stateful_123")
+        self.assertIn("Provider Refused", msg)
+        self.assertIn("subagent:", msg)
+        self.assertIn("/ai-new", msg)
+        self.assertIn("OpenAI", msg)
 
     def test_stateful_allows_openai_model_switch_in_place(self):
         import ai

@@ -858,12 +858,21 @@ code (ai-status)
                 runtime_id = vm.host.get("diagnostic_runtime_id")
                 local_id = ctx.get("session_id") or vm.host.get("ai_local_session_id") or ai._ensure_local_session_id(vm)
                 kind_label = "fork" if str(local_id).startswith("fork_") else "local"
+                topic_display = None
+                try:
+                    s_details = ai.get_local_session_details(str(local_id), vm=vm)
+                    if s_details and s_details.get("description"):
+                        topic_display = s_details["description"].strip()
+                except Exception:
+                    pass
+                if not topic_display:
+                    topic_display = first_sentence
+                if topic_display:
+                    print(f"Topic: {topic_display}")
                 print(f"Active AI session: {kind_label} (in-memory) [{local_id}]")
                 if vm.host.get("ai_forked_from"):
                     print(f"Forked from: {vm.host['ai_forked_from']}")
                 print("Mode: Stateless (/chat/completions; use 'ai-promote' to promote to a remote session)")
-                if first_sentence:
-                    print(f"Topic: {first_sentence}")
                 print(f"Model: {provider} | {model}{reasoning_str}")
                 print(f"Turns: {len(user_turns)} user turn(s) ({len(messages)} messages in context)")
                 if runtime_id:
