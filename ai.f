@@ -1350,7 +1350,8 @@ code (snip)
     import ai
     result = ai.snip_ai_context(vm)
     roles = ", ".join(result["removed_roles"])
-    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}); diagnostics were not deleted.")
+    extra = "; cleared incomplete tool exchange" if result.get("incomplete_tool_exchange") else ""
+    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}){extra}; diagnostics were not deleted.")
     end-code
     last :: safe=True
     // ( -- ) Remove the last logical item from the current local Stateless conversation context.

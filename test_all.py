@@ -7233,7 +7233,7 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
         with self.assertRaisesRegex(KernelError, "unanswered user message"):
             self.vm.dictate("answer")
 
-    def test_snip_refuses_stateful_and_dangling_tool_call(self):
+    def test_snip_refuses_stateful_and_clears_incomplete_trailing_tool_exchange(self):
         import ai
         self.vm.host["ai_active_session_id"] = "sess_remote"
         with self.assertRaisesRegex(RuntimeError, "Stateful"):
@@ -7244,8 +7244,83 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
             {"role": "user", "content": "question"},
             {"role": "assistant", "content": None, "tool_calls": [{"id": "c1"}]},
         ]
-        with self.assertRaisesRegex(RuntimeError, "incomplete tool exchange"):
-            ai.snip_ai_context(self.vm)
+        result = ai.snip_ai_context(self.vm)
+        self.assertTrue(result["incomplete_tool_exchange"])
+        self.assertEqual(result["removed_roles"], ["assistant"])
+        self.assertEqual(
+            self.vm.host["ai_messages"],
+            [{"role": "system", "content": "system"}, {"role": "user", "content": "question"}],
+        )
+
+    def test_cancelled_or_interrupted_tool_call_closes_tool_exchange_for_snip(self):
+        import json
+        import ai
+        from projectk import Task
+
+        class FakeStreamResp:
+            def __init__(self, lines):
+                self.status = 200
+                self._lines = [line.encode("utf-8") for line in lines]
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def make_tc(call_id, source):
+            tc = {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": call_id,
+                            "function": {
+                                "name": "peforth_run_forth",
+                                "arguments": json.dumps({"source": source, "purpose": "test cancel"}),
+                            },
+                        }]
+                    },
+                    "finish_reason": "tool_calls",
+                }]
+            }
+            return FakeStreamResp([f"data: {json.dumps(tc)}\n", "data: [DONE]\n"])
+
+        profile = {
+            "provider": "OpenAI",
+            "endpoint": "http://x/v1",
+            "model": "m",
+            "api_key_env": "OPENAI_API_KEY",
+        }
+
+        def interrupting_eval(src):
+            raise KeyboardInterrupt("user pressed Esc")
+            yield  # pragma: no cover
+
+        with unittest.mock.patch.object(ai, "load_dotenv"), \
+             unittest.mock.patch.object(ai, "init_diagnostics"), \
+             unittest.mock.patch.object(ai, "get_active_stateless_profile", return_value=profile), \
+             unittest.mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}), \
+             unittest.mock.patch.object(ai, "_urlopen_interruptible", return_value=make_tc("call_int", 's" x" .')), \
+             unittest.mock.patch.object(self.vm, "evaluate", side_effect=interrupting_eval):
+            task = Task(self.vm, ai.ai_turn(self.vm, "interrupted prompt", stream_response=False))
+            self.vm.host.setdefault("trusted_ai_tasks", set()).add(task)
+            with self.assertRaises(KeyboardInterrupt):
+                task.resume()
+
+        msgs = self.vm.host["ai_messages"]
+        self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "tool"])
+        self.assertEqual(msgs[-1]["tool_call_id"], "call_int")
+        self.assertIn("interrupted", msgs[-1]["content"])
+
+        # /snip cleanly removes the entire interrupted assistant+tool group in one step
+        res = ai.snip_ai_context(self.vm)
+        self.assertEqual(res["removed_roles"], ["assistant", "tool"])
+        self.assertFalse(res["incomplete_tool_exchange"])
+        self.assertEqual([m["role"] for m in self.vm.host["ai_messages"]], ["system", "user"])
 
 
 

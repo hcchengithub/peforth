@@ -4496,11 +4496,13 @@ def snip_ai_context(vm):
         raise RuntimeError("snip: no conversation item to remove.")
     tail = messages[-1]
     role = tail.get("role") if isinstance(tail, dict) else None
+    incomplete_tool_exchange = False
     if role == "user":
         start = len(messages) - 1
     elif role in ("assistant", "tool"):
-        # Treat an assistant response and its complete tool-call exchange as one
-        # logical item. Never leave a dangling assistant tool_calls message.
+        # Treat an assistant response and its tool-call exchange as one logical
+        # item. Removing the entire trailing group back to the preceding user
+        # message never leaves a dangling tool_calls entry in the kept context.
         start = len(messages) - 1
         while start > 0:
             previous = messages[start - 1]
@@ -4510,7 +4512,7 @@ def snip_ai_context(vm):
             start -= 1
         if start == 0 or not isinstance(messages[start - 1], dict) or messages[start - 1].get("role") != "user":
             raise RuntimeError("snip: the last assistant/tool group is not attached to a user message; refusing to corrupt context.")
-        # Validate the complete tail group before removing any part of it.
+        # Validate structure of the tail group and detect any incomplete tool exchange.
         cursor = start
         while cursor < len(messages):
             item = messages[cursor]
@@ -4526,7 +4528,7 @@ def snip_ai_context(vm):
                         tool_ids.add(tool_id)
                     cursor += 1
                 if expected_ids - tool_ids:
-                    raise RuntimeError("snip: the last assistant/tool group contains an incomplete tool exchange; refusing to remove it.")
+                    incomplete_tool_exchange = True
             else:
                 cursor += 1
     else:
@@ -4538,12 +4540,18 @@ def snip_ai_context(vm):
         "removed_item_count": len(removed_roles),
         "removed_roles": removed_roles,
         "remaining_item_count": len(messages),
+        "incomplete_tool_exchange": incomplete_tool_exchange,
         "storage": "in_memory_only",
     })
-    return {"removed_item_count": len(removed_roles), "removed_roles": removed_roles, "remaining_item_count": len(messages)}
+    return {
+        "removed_item_count": len(removed_roles),
+        "removed_roles": removed_roles,
+        "remaining_item_count": len(messages),
+        "incomplete_tool_exchange": incomplete_tool_exchange,
+    }
 
 
-def _sanitize_messages(messages):
+def _sanitize_messages(messages, incomplete_reason="Tool execution was not completed."):
     """Ensure every assistant message with tool_calls is properly closed by tool messages."""
     sanitized = []
     i = 0
@@ -4563,7 +4571,7 @@ def _sanitize_messages(messages):
                 tool_msgs.append({
                     "role": "tool",
                     "tool_call_id": mid,
-                    "content": json.dumps({"error": "Tool execution was not completed."}, ensure_ascii=False)
+                    "content": json.dumps({"error": incomplete_reason}, ensure_ascii=False)
                 })
             sanitized.extend(tool_msgs)
             i = j
@@ -6780,6 +6788,10 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                                 vm.dstack[:] = dstack_before
 
                         if cancelled_exc is not None:
+                            messages[:] = _sanitize_messages(
+                                messages,
+                                incomplete_reason="Tool execution was cancelled by user.",
+                            )
                             _finish_turn(
                                 vm, turn_id,
                                 output_status="cancelled",
@@ -6823,6 +6835,11 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 messages.append(assistant_msg)
                 break
     except (KeyboardInterrupt, GeneratorExit) as e:
+        if not aside_mode and not isolated_session:
+            messages[:] = _sanitize_messages(
+                messages,
+                incomplete_reason="Tool execution was interrupted.",
+            )
         if assistant_content:
             accumulated_full_text.append(assistant_content)
         try:
