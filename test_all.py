@@ -4421,6 +4421,8 @@ class TestRuntimeUpdate(unittest.TestCase):
             runtime = root / "runtime"
             (source / "tools").mkdir(parents=True)
             (source / "tools" / "keep.py").write_text("# tracked\n", encoding="utf-8")
+            (source / "skills" / "demo").mkdir(parents=True)
+            (source / "skills" / "demo" / "SKILL.md").write_text("# tracked skill\n", encoding="utf-8")
             (source / "auxiliary.f").write_text("\\ tracked\n", encoding="utf-8")
 
             # Untracked top-level runtime directories (e.g. browser profiles)
@@ -4430,9 +4432,14 @@ class TestRuntimeUpdate(unittest.TestCase):
             (runtime / "one-file-dir").mkdir(parents=True)
             (runtime / "one-file-dir" / "only.txt").write_text("c", encoding="utf-8")
 
-            # Orphan inside a tracked top-level dir & root-level orphan -> stay individual
+            # Orphans below tracked dirs: summarize at the first untracked directory.
             (runtime / "tools").mkdir(parents=True)
             (runtime / "tools" / "removed_tool.py").write_text("# old\n", encoding="utf-8")
+            (runtime / "skills" / "custom-skill" / "references").mkdir(parents=True)
+            (runtime / "skills" / "custom-skill" / "SKILL.md").write_text("# local skill\n", encoding="utf-8")
+            (runtime / "skills" / "custom-skill" / "references" / "extra.md").write_text("# local ref\n", encoding="utf-8")
+            (runtime / "skills" / "demo" / "output").mkdir(parents=True)
+            (runtime / "skills" / "demo" / "output" / "artifact.json").write_text("{}\n", encoding="utf-8")
             (runtime / "obsolete.f").write_text("\\ old\n", encoding="utf-8")
 
             # Ignored / runtime-only directories -> must be pruned without descending
@@ -4449,7 +4456,7 @@ class TestRuntimeUpdate(unittest.TestCase):
                     visited_dirs.append(Path(dirpath).relative_to(runtime).as_posix())
                     yield dirpath, dirnames, filenames
 
-            with patch.object(ai, "_git_tracked_files", return_value=["auxiliary.f", "tools/keep.py"]), \
+            with patch.object(ai, "_git_tracked_files", return_value=["auxiliary.f", "tools/keep.py", "skills/demo/SKILL.md"]), \
                  patch.object(ai.os, "walk", side_effect=tracking_walk):
                 result = ai.sync_runtime_from_source(source, runtime)
 
@@ -4458,14 +4465,16 @@ class TestRuntimeUpdate(unittest.TestCase):
                 [
                     "obsolete.f",
                     "one-file-dir/ (1 file)",
+                    "skills/custom-skill/ (2 files)",
                     "stagehand-browser-profile/ (2 files)",
                     "tools/removed_tool.py",
                 ],
             )
-            self.assertEqual(len(result["orphan_candidates"]), 5)
-            # Ensure os.walk never descended into .venv or tmp
+            self.assertEqual(len(result["orphan_candidates"]), 7)
+            # Ensure os.walk never descended into ignored/runtime-only directories.
             self.assertFalse(any(d == ".venv" or d.startswith(".venv/") for d in visited_dirs))
             self.assertFalse(any(d == "tmp" or d.startswith("tmp/") for d in visited_dirs))
+            self.assertFalse(any(d == "output" or d.endswith("/output") or "/output/" in d for d in visited_dirs))
 
     def test_sync_runtime_requires_valid_git_repository(self):
         import ai

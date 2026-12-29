@@ -961,7 +961,7 @@ _UPDATE_IGNORED_DIRS = {
     "dist", "build", "tmp", "db", "backups", "node_modules",
 }
 _UPDATE_USER_FILES = {".env", "config.yaml", "providers.yaml", "user.f"}
-_UPDATE_RUNTIME_ONLY_DIRS = {"tmp", "db", "backups", "logs", "sessions"}
+_UPDATE_RUNTIME_ONLY_DIRS = {"tmp", "db", "backups", "logs", "sessions", "output"}
 _UPDATE_HOT_RELOAD_FORTH_FILES = {"auxiliary.f", "ai.f", "herdr.f", "office.f", "repl.f"}
 
 
@@ -979,22 +979,34 @@ def _update_relative_path_is_excluded(relative: Path) -> bool:
 
 
 def summarize_orphan_candidates(orphan_candidates: list[str], tracked_paths) -> list[str]:
-    """Collapse files inside untracked top-level runtime directories into one summary entry per directory."""
-    tracked_top_dirs = {
-        Path(p).parts[0].casefold()
-        for p in tracked_paths
-        if len(Path(p).parts) > 1
-    }
+    """Collapse files below the first untracked directory into one counted entry."""
+    tracked_dirs = set()
+    for raw in tracked_paths:
+        parts = Path(raw).parts
+        tracked_dirs.update(
+            Path(*parts[:depth]).as_posix().casefold()
+            for depth in range(1, len(parts))
+        )
+
     dir_counts: dict[str, tuple[str, int]] = {}
     individual: list[str] = []
     for rel in sorted(orphan_candidates):
         parts = Path(rel).parts
-        if len(parts) > 1 and parts[0].casefold() not in tracked_top_dirs:
-            key = parts[0].casefold()
-            display_name, count = dir_counts.get(key, (parts[0], 0))
-            dir_counts[key] = (display_name, count + 1)
-        else:
+        untracked_dir = next(
+            (
+                Path(*parts[:depth]).as_posix()
+                for depth in range(1, len(parts))
+                if Path(*parts[:depth]).as_posix().casefold() not in tracked_dirs
+            ),
+            None,
+        )
+        if untracked_dir is None:
             individual.append(rel)
+            continue
+        key = untracked_dir.casefold()
+        display_name, count = dir_counts.get(key, (untracked_dir, 0))
+        dir_counts[key] = (display_name, count + 1)
+
     summarized_dirs = [
         f"{display_name}/ ({count} {'file' if count == 1 else 'files'})"
         for _, (display_name, count) in sorted(dir_counts.items())
