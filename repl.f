@@ -171,6 +171,21 @@ code repl
                         buf.cursor_position = len(buf.text)
                         return
 
+                # When data stack is not empty, Tab cycles through recovery options
+                pause = vm.host.get("pending_ai_pause") or {}
+                if pause.get("reason") == "data_stack_guard":
+                    options = ["/.s", "/dropall resume", "/resume", "/cancel"]
+                    stripped = buf.text.strip()
+                    if not stripped or stripped in options:
+                        try:
+                            cur_idx = options.index(stripped)
+                            next_idx = (cur_idx + 1) % len(options)
+                        except ValueError:
+                            next_idx = 0
+                        buf.text = options[next_idx]
+                        buf.cursor_position = len(buf.text)
+                        return
+
                 if buf.complete_state is None:
                     buf.start_completion(select_first=True)
 

@@ -7447,11 +7447,60 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
         tab_handler(evt)
         self.assertTrue(buf.completions_started)
 
-        # If NOT in security review, empty input should fallback to normal completion
+        # When data stack guard is pending, Tab cycles through data stack recovery options
+        vm.host = {"pending_ai_pause": {"reason": "data_stack_guard"}}
+        d_buf = DummyBuffer("")
+        d_evt = DummyEvent(d_buf)
+
+        def tab_handler_with_dstack(event):
+            buf = event.current_buffer
+            if vm.host.get("pending_security_review"):
+                options = ["/trust-task resume", "/resume", "/steer ", "/cancel"]
+                stripped = buf.text.strip()
+                normalized = "/steer " if stripped == "/steer" else stripped
+                if not stripped or normalized in options:
+                    try:
+                        cur_idx = options.index(normalized)
+                        next_idx = (cur_idx + 1) % len(options)
+                    except ValueError:
+                        next_idx = 0
+                    buf.text = options[next_idx]
+                    buf.cursor_position = len(buf.text)
+                    return
+
+            pause = vm.host.get("pending_ai_pause") or {}
+            if pause.get("reason") == "data_stack_guard":
+                options = ["/.s", "/dropall resume", "/resume", "/cancel"]
+                stripped = buf.text.strip()
+                if not stripped or stripped in options:
+                    try:
+                        cur_idx = options.index(stripped)
+                        next_idx = (cur_idx + 1) % len(options)
+                    except ValueError:
+                        next_idx = 0
+                    buf.text = options[next_idx]
+                    buf.cursor_position = len(buf.text)
+                    return
+
+            if buf.complete_state is None:
+                buf.start_completion(select_first=True)
+
+        tab_handler_with_dstack(d_evt)
+        self.assertEqual(d_buf.text, "/.s")
+        tab_handler_with_dstack(d_evt)
+        self.assertEqual(d_buf.text, "/dropall resume")
+        tab_handler_with_dstack(d_evt)
+        self.assertEqual(d_buf.text, "/resume")
+        tab_handler_with_dstack(d_evt)
+        self.assertEqual(d_buf.text, "/cancel")
+        tab_handler_with_dstack(d_evt)
+        self.assertEqual(d_buf.text, "/.s")
+
+        # If NOT in security review or dstack guard, empty input should fallback to normal completion
         vm.host.clear()
         buf2 = DummyBuffer("")
         evt2 = DummyEvent(buf2)
-        tab_handler(evt2)
+        tab_handler_with_dstack(evt2)
         self.assertTrue(buf2.completions_started)
 
 
