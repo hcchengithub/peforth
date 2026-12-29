@@ -4497,7 +4497,7 @@ def _last_unanswered_user_message(vm):
 
 
 def snip_ai_context(vm):
-    """Remove one logical tail item/answer group from local in-memory history only."""
+    """Move one logical tail item/answer group from local history into its session's memory buffer."""
     if vm.host.get("ai_active_session_id"):
         raise RuntimeError("snip: remote Stateful history cannot be edited locally; create a local fork before snipping.")
     if vm.host.get("ai_mounted_session_source"):
@@ -4506,6 +4506,12 @@ def snip_ai_context(vm):
     messages = vm.host.get("ai_messages")
     if not isinstance(messages, list) or len(messages) < 2:
         raise RuntimeError("snip: no conversation item to remove.")
+    session_id = vm.host.get("ai_local_session_id")
+    buffers = vm.host.setdefault("ai_snip_buffers", {})
+    if not isinstance(buffers, dict):
+        buffers = {}
+        vm.host["ai_snip_buffers"] = buffers
+    buffer = buffers.setdefault(session_id, [])
     tail = messages[-1]
     role = tail.get("role") if isinstance(tail, dict) else None
     incomplete_tool_exchange = False
@@ -4546,7 +4552,9 @@ def snip_ai_context(vm):
     else:
         raise RuntimeError(f"snip: cannot remove a trailing item with role {role!r}.")
 
-    removed_roles = [m.get("role", "unknown") if isinstance(m, dict) else "unknown" for m in messages[start:]]
+    removed_items = messages[start:]
+    removed_roles = [m.get("role", "unknown") if isinstance(m, dict) else "unknown" for m in removed_items]
+    buffer.append(removed_items)
     del messages[start:]
     _log_event(vm, "ai_context_snipped", payload={
         "removed_item_count": len(removed_roles),
@@ -4560,7 +4568,44 @@ def snip_ai_context(vm):
         "removed_roles": removed_roles,
         "remaining_item_count": len(messages),
         "incomplete_tool_exchange": incomplete_tool_exchange,
+        "snip_buffer_count": len(buffer),
     }
+
+
+def unsnip_ai_context(vm, *, fifo=True):
+    """Restore one complete snipped logical group from this local session buffer."""
+    if vm.host.get("ai_active_session_id"):
+        raise RuntimeError("unsnip: remote Stateful history cannot be edited locally; create a local fork first.")
+    if vm.host.get("ai_mounted_session_source"):
+        raise RuntimeError("unsnip: the active context comes from a mounted read-only database; create a local fork first.")
+    assert_no_pending_ai_task(vm, "unsnip")
+    session_id = vm.host.get("ai_local_session_id")
+    buffers = vm.host.setdefault("ai_snip_buffers", {})
+    if not isinstance(buffers, dict):
+        buffers = {}
+        vm.host["ai_snip_buffers"] = buffers
+    items = buffers.setdefault(session_id, [])
+    if not isinstance(items, list) or not items:
+        return {"restored_item_count": 0, "restored_roles": [], "remaining_item_count": len(vm.host.get("ai_messages") or []), "remaining_snip_count": 0}
+    group = items[0 if fifo else -1]
+    if not isinstance(group, list) or not all(isinstance(item, dict) for item in group):
+        raise RuntimeError("unsnip: malformed group in snip buffer; refusing to modify context.")
+    items.pop(0 if fifo else -1)
+    messages = vm.host.get("ai_messages")
+    if not isinstance(messages, list):
+        messages = []
+        vm.host["ai_messages"] = messages
+    messages.extend(group)
+    roles = [item.get("role", "unknown") for item in group]
+    _log_event(vm, "ai_context_unsnipped", payload={
+        "restored_item_count": len(group),
+        "restored_roles": roles,
+        "remaining_item_count": len(messages),
+        "remaining_snip_count": len(items),
+        "order": "fifo" if fifo else "lifo",
+        "storage": "in_memory_only",
+    })
+    return {"restored_item_count": len(group), "restored_roles": roles, "remaining_item_count": len(messages), "remaining_snip_count": len(items)}
 
 
 def _sanitize_messages(messages, incomplete_reason="Tool execution was not completed."):

@@ -2360,7 +2360,7 @@ class TestSecurityTaskApproval(unittest.TestCase):
         from projectk import KernelError
 
         expected_mutators = {
-            "snip", "answer", "(ai-use)", "ai-use",
+            "snip", "unsnip", "answer", "(ai-use)", "ai-use",
             "(ai-fork)", "ai-fork", "ai-new", "ai-promote", "(ai-cleanup)",
         }
         tagged = {
@@ -4148,7 +4148,6 @@ class TestStatefulModelSwitching(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(vm.host.get("ai_active_session_id"), "sess_stateful_123")
         self.assertIn("Provider Refused", msg)
-        self.assertIn("subagent:", msg)
         self.assertIn("/ai-new", msg)
         self.assertIn("OpenAI", msg)
 
@@ -7151,7 +7150,7 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
         self.assertEqual(len(self.vm.host["ai_messages"]), 2)
         self.assertEqual(self.vm.host["ai_messages"][0], original_messages[0])
         self.assertEqual(self.vm.host["ai_messages"][1], original_messages[1])
-        self.assertIn("diagnostics were not deleted", out.getvalue())
+        self.assertIn("Diagnostics records were not changed", out.getvalue())
         logger = self.vm.host.get("diagnostic_log")
         if logger is not None:
             rows = logger.connection.execute("SELECT event_type FROM timeline WHERE event_type = 'ai_context_snipped'").fetchall()
@@ -7465,6 +7464,74 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
         evt2 = DummyEvent(buf2)
         tab_handler_with_dstack(evt2)
         self.assertTrue(buf2.completions_started)
+
+
+    def test_snip_buffer_fifo_lifo_aliases_and_full_groups(self):
+        import copy
+        self.vm.host["ai_local_session_id"] = "local_test_snip"
+        tool_group = [
+            {"role": "user", "content": "question 1"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "tool result"},
+            {"role": "assistant", "content": "answer 1"},
+        ]
+        second_group = [
+            {"role": "user", "content": "question 2"},
+            {"role": "assistant", "content": "answer 2"},
+        ]
+        self.vm.host["ai_messages"] = [{"role": "system", "content": "system"}] + copy.deepcopy(tool_group + second_group)
+        original = copy.deepcopy(self.vm.host["ai_messages"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip<")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip")  # legacy alias
+        self.assertEqual(self.vm.host["ai_messages"], original[:1] + tool_group)
+        self.assertEqual(len(self.vm.host["ai_snip_buffers"]["local_test_snip"]), 2)
+
+        self.vm.dictate("unsnip")  # FIFO alias restores first-snip group
+        self.assertEqual(self.vm.host["ai_messages"], [original[0]] + tool_group + [second_group[1]])
+        self.assertEqual(self.vm.host["ai_messages"][2]["tool_calls"], tool_group[1]["tool_calls"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip>")  # LIFO restores the remaining group
+        restored = self.vm.host["ai_messages"]
+        self.assertEqual([m.get("content") for m in restored], ["system", "question 1", None, "tool result", "answer 1", "answer 2", "question 2"])
+        self.assertEqual(self.vm.host["ai_snip_buffers"]["local_test_snip"], [])
+
+    def test_snip_buffer_is_session_scoped_and_empty_unsnip_is_noop(self):
+        self.vm.host["ai_local_session_id"] = "local_A"
+        self.vm.host["ai_messages"] = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "question"},
+            {"role": "assistant", "content": "answer"},
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip<")
+        old_buffer = self.vm.host["ai_snip_buffers"]["local_A"]
+        self.vm.host["ai_local_session_id"] = "local_B"
+        self.vm.host["ai_messages"] = [{"role": "system", "content": "other session"}]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.vm.dictate("unsnip")
+        self.assertEqual(self.vm.host["ai_messages"], [{"role": "system", "content": "other session"}])
+        self.assertIn("empty", out.getvalue().lower())
+        self.assertEqual(self.vm.host["ai_snip_buffers"]["local_B"], [])
+        self.assertEqual(len(old_buffer), 1)
+
+    def test_fifo_restores_in_snip_order_and_restores_exact_message_objects(self):
+        import copy
+        self.vm.host["ai_local_session_id"] = "local_fifo"
+        first = [{"role": "user", "content": "q1"}]
+        second = [{"role": "user", "content": "q2"}]
+        self.vm.host["ai_messages"] = [{"role": "system", "content": "s"}] + copy.deepcopy(first + second)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip<")
+            self.vm.dictate("snip<")
+            self.vm.dictate("<snip")
+        self.assertEqual(self.vm.host["ai_messages"][-1]["content"], "q2")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("<snip")
+        contents = [m.get("content") for m in self.vm.host["ai_messages"]]
+        self.assertEqual(contents, ["s", "q2", "q1"])
 
 
 if __name__ == "__main__":

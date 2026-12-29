@@ -1305,25 +1305,60 @@ code ai-backup
     /// Example: ai-backup
     /// Example: ai-backup D:\Backups
 
-code (snip)
+code snip<
     import ai
     result = ai.snip_ai_context(vm)
     roles = ", ".join(result["removed_roles"])
-    extra = "; cleared incomplete tool exchange" if result.get("incomplete_tool_exchange") else ""
-    print(f"[snip] Removed {result['removed_item_count']} context item(s) ({roles}){extra}; diagnostics were not deleted.")
+    extra = "; incomplete tool exchange preserved as-is" if result.get("incomplete_tool_exchange") else ""
+    print(f"[snip<] Moved {result['removed_item_count']} message(s) to this session's snip list ({roles}); buffer={result['snip_buffer_count']}{extra}. Diagnostics records were not changed.")
+    vm.dictate("reprint")
     end-code
     last :: safe=True
-    // ( -- ) Remove the last logical item from the current local Stateless conversation context.
-    /// This changes only vm.host['ai_messages']; it never deletes or rewrites SQLite/Elasticsearch records.
-    /// A final assistant answer with its tool-call/result chain is removed as one group, leaving its user prompt.
-    /// A trailing user prompt is removed by itself. Refuses Stateful or mounted read-only contexts.
-    /// [session_mutator=True] Mutates mainstream AI session state; individually guarded by ai.assert_no_pending_ai_task while an AI task is paused.
+    // ( -- ) Move the last logical chat group from local Stateless memory onto this session's snip list, then reprint.
+    /// Stores the complete message group in memory, including any tool calls/results; diagnostics DB is not modified.
+    /// Buffer is keyed by local session ID; changing sessions keeps each session's groups separate.
+    /// Refuses Stateful and mounted read-only contexts, and is guarded while an AI task is paused.
 
-: snip // ( -- ) Remove last logical chat item, then print the remaining conversation.
-    (snip) ai-context ai-distill . cr ;
+code <snip
+    import ai
+    result = ai.unsnip_ai_context(vm, fifo=True)
+    if result["restored_item_count"]:
+        print(f"[<snip] Restored {result['restored_item_count']} message(s) ({', '.join(result['restored_roles'])}); buffer={result['remaining_snip_count']}.")
+    else:
+        print("[<snip] Snip list is empty; nothing restored.")
+    vm.dictate("reprint")
+    end-code
+    last :: safe=True
+    // ( -- ) Restore the earliest snipped logical chat group (FIFO), then reprint.
+    /// Restores full messages, including tool calls/results; diagnostics DB is not modified.
+    /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
+
+code snip>
+    import ai
+    result = ai.unsnip_ai_context(vm, fifo=False)
+    if result["restored_item_count"]:
+        print(f"[snip>] Restored {result['restored_item_count']} message(s) ({', '.join(result['restored_roles'])}); buffer={result['remaining_snip_count']}.")
+    else:
+        print("[snip>] Snip list is empty; nothing restored.")
+    vm.dictate("reprint")
+    end-code
+    last :: safe=True
+    // ( -- ) Restore the most recently snipped logical chat group (LIFO), then reprint.
+    /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
+
+: snip // ( -- ) Alias for snip<; then print the remaining conversation.
+    snip< ;
     last :: safe=True
     last :: session_mutator=True
-    /// [session_mutator=True] Mutates local Stateless history only; guarded while an AI task is paused.
+    /// Compatibility alias for snip<; reprints after mutating local Stateless memory.
+    /// [session_mutator=True] Guarded while an AI task is paused.
+
+: unsnip // ( -- ) Alias for <snip; restore the earliest snipped group and reprint.
+    <snip ;
+    last :: safe=True
+    last :: session_mutator=True
+    /// FIFO restore alias; reprints the updated context after restoring from the in-memory snip list.
+    /// [session_mutator=True] Guarded while an AI task is paused.
 
 : reprint // ( -- ) Clear the visible terminal area and reprint the distilled current AI context.
     80 for cr next ai-context ai-distill . cr ;
