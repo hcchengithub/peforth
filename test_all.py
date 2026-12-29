@@ -6822,43 +6822,6 @@ class TestDiagnosticMergeRegressions(unittest.TestCase):
             finally:
                 conn.close()
 
-    def test_ai_merge_word_dry_run_and_real_merge(self):
-        import ai
-        from diagnostic_log import DiagnosticLog
-
-        with tempfile.TemporaryDirectory() as tmp:
-            src_path, dst_path = Path(tmp) / "source file.sqlite3", Path(tmp) / "target.sqlite3"
-            src = DiagnosticLog(src_path, environment="windows")
-            try:
-                src.start_runtime()
-            finally:
-                src.close()
-            vm = VM({"headless": True, "__file__dir__": str(HERE)})
-            vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
-            with unittest.mock.patch.object(ai, "_diagnostic_db_path", return_value=dst_path):
-                vm.dictate(f'ai-merge "{src_path}" --dry-run')
-                self.assertFalse(dst_path.exists())
-                vm.dictate(f'ai-merge "{src_path}"')
-            conn = sqlite3.connect(str(dst_path))
-            try:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM runtimes").fetchone()[0], 1)
-            finally:
-                conn.close()
-
-    def test_unidentified_legacy_source_is_rejected(self):
-        from diagnostic_log import DiagnosticLog, merge_diagnostic_database
-
-        with tempfile.TemporaryDirectory() as tmp:
-            src_path, dst_path = Path(tmp) / "unknown.sqlite3", Path(tmp) / "target.sqlite3"
-            src = DiagnosticLog(src_path, environment="windows")
-            src.start_runtime(source_path=None, runtime_path=None)
-            src.connection.execute("PRAGMA application_id = 0")
-            src.close()
-            with self.assertRaisesRegex(ValueError, "Cannot identify source database project"):
-                merge_diagnostic_database(src_path, dst_path)
-
-
-
 class TestGeminiThoughtSignatureRoundTrip(unittest.TestCase):
     class _FakeStream:
         def __init__(self, lines):

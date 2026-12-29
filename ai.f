@@ -1267,47 +1267,6 @@ code ai-distill
     last :: safe=True
     // ( context-dict | messages-list -- transcript-str ) Distill AI context into clean plain-text transcript (using ai-promote rules).
 
-code (ai-merge)
-    import ai
-    opts = vm.pop()
-    vm.push(ai.merge_local_diagnostic_db(vm, opts))
-    end-code
-    last :: safe=False
-    // ( path-or-options-dict -- summary-dict ) Idempotently merge a peforth diagnostics SQLite file or directory into the local DB.
-    /// Rejects cross-project databases (e.g. chatlkk_cli).
-
-code ai-merge
-    import ai
-    import re
-    remaining = vm.input.remaining
-    match = re.search(r"\r\n|\r|\n", remaining)
-    raw = vm.input.consume(match.start() if match else len(remaining)).strip()
-    if not raw:
-        print("Usage: ai-merge <path.sqlite3|dir> [--dry-run]")
-        print("  Idempotently merges another peforth diagnostics DB (or folder of .sqlite3 files) into your local DB.")
-        return
-    opts = ai.parse_ai_merge_args(raw)
-    vm.push(opts)
-    yield from vm.call(vm.tick("(ai-merge)"))
-    res = vm.pop()
-    added = res.get("added") or {}
-    skipped = res.get("skipped") or {}
-    prefix = "[DRY-RUN] " if res.get("dry_run") else ""
-    print(f"{prefix}Merged {res.get('files_merged', 1)} file(s) from: {res.get('source')}")
-    print(f"  Target DB: {res.get('target')}")
-    print(
-        f"  Added:   sessions={added.get('local_sessions', 0)}, runtimes={added.get('runtimes', 0)}, "
-        f"turns={added.get('turns', 0)}, timeline={added.get('timeline', 0)}, contents={added.get('contents', 0)}"
-    )
-    print(
-        f"  Skipped: sessions={skipped.get('local_sessions', 0)}, runtimes={skipped.get('runtimes', 0)}, "
-        f"turns={skipped.get('turns', 0)}, timeline={skipped.get('timeline', 0)}, contents={skipped.get('contents', 0)}"
-    )
-    end-code
-    last :: safe=False
-    // ( <path.sqlite3|dir> [--dry-run] -- ) Merge external peforth diagnostics DB(s) into the local DB (rejects cross-project DBs).
-
-
 code (ai-backup)
     dest = vm.pop()
     if dest is not None and not isinstance(dest, str):
