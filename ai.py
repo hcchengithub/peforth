@@ -6622,6 +6622,8 @@ def _stateless_turn_loop(vm, prompt, stream_response, *, options=None, is_subage
                 "model": model,
                 "provider": p_name,
             }
+            if stream_usage:
+                assistant_msg["usage"] = stream_usage
             if assistant_content:
                 assistant_msg["content"] = assistant_content
             else:

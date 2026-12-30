@@ -7375,32 +7375,46 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
                 Task(self.vm, self.vm.evaluate("md Custom text preview")).resume()
                 self.assertEqual(len(rendered), 1)
                 self.assertEqual(rendered[-1], "Custom text preview")
-    
-                # 2. Extract Q&A pair from ai_messages
+
+                # 2. Extract Q&A pair from ai_messages without timestamps (backward compatibility)
                 self.vm.host["ai_messages"] = [
                     {"role": "user", "content": "How to write bubble sort in Forth?"},
                     {"role": "assistant", "content": [{"type": "text", "text": "Here is Forth bubble sort..."}]},
                 ]
                 Task(self.vm, self.vm.evaluate("md")).resume()
                 self.assertEqual(len(rendered), 2)
-                self.assertIn("### 👤 User", rendered[-1])
-                self.assertIn("> How to write bubble sort in Forth?", rendered[-1])
-                self.assertIn("### 🤖 Assistant", rendered[-1])
+                self.assertIn("### 👋 User", rendered[-1])
+                self.assertIn("How to write bubble sort in Forth?", rendered[-1])
+                self.assertIn("### 🪄 Assistant", rendered[-1])
                 self.assertIn("Here is Forth bubble sort...", rendered[-1])
-    
-                # 3. Across intermediate tool calls
+
+                # 3. Across intermediate tool calls with timestamp, provider, model, and token usage
                 self.vm.host["ai_messages"] = [
-                    {"role": "user", "content": "What is 1+1?\nLine 2"},
+                    {
+                        "role": "user",
+                        "content": "What is 1+1?\nLine 2",
+                        "timestamp": "2026-12-30 10:15:02",
+                    },
                     {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "function": {"name": "calc"}}]},
                     {"role": "tool", "tool_call_id": "call_1", "content": "2"},
-                    {"role": "assistant", "content": "The answer is 2."},
+                    {
+                        "role": "assistant",
+                        "content": "The answer is 2.",
+                        "timestamp": "2026-12-30 10:15:05",
+                        "provider": "OpenAI",
+                        "model": "GPT-4.1",
+                        "usage": {"prompt_tokens": 42, "completion_tokens": 27, "total_tokens": 69},
+                    },
                 ]
                 Task(self.vm, self.vm.evaluate("md")).resume()
                 self.assertEqual(len(rendered), 3)
-                self.assertIn("### 👤 User", rendered[-1])
-                self.assertIn("> What is 1+1?\n> Line 2", rendered[-1])
-                self.assertIn("### 🤖 Assistant", rendered[-1])
-                self.assertIn("The answer is 2.", rendered[-1])
+                output = rendered[-1]
+                self.assertIn("### 👋 User · 2026-12-30 10:15:02", output)
+                self.assertIn("> What is 1+1?\n> Line 2", output)
+                self.assertIn("### 🪄 Assistant · 2026-12-30 10:15:05", output)
+                self.assertIn("The answer is 2.", output)
+                self.assertIn("- **Provider / Model:** OpenAI / GPT-4.1", output)
+                self.assertIn("- **流量:** 輸入 42 tokens · 輸出 27 tokens · 總量 69 tokens", output)
             finally:
                 self.vm.words["(md)"] = orig_parent_md
                 if old_msgs is not None:

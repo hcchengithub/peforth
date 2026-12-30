@@ -1079,7 +1079,7 @@ code (md)
 
     html_path = tmp_dir / "rendered-output.html"
     escaped_pre = html.escape(text)
-    json_raw = json.dumps(text, ensure_ascii=False).replace("</", "<\\/")
+    json_raw = json.dumps(text, ensure_ascii=True).replace("</", "<\\/")
     page_title = "ChatLKK Rendered Output" if "chatlkk" in sys.argv[0].lower() else "peforth Rendered Output"
 
     html_content = f"""<!DOCTYPE html>
@@ -1168,6 +1168,7 @@ code md
         text = ""
         msgs = vm.host.get("ai_messages", [])
         asst_idx = None
+        asst_msg = None
         asst_text = ""
         for idx in range(len(msgs) - 1, -1, -1):
             m = msgs[idx]
@@ -1176,34 +1177,75 @@ code md
                 if isinstance(content, str):
                     asst_text = content
                     asst_idx = idx
+                    asst_msg = m
                     break
                 elif isinstance(content, list):
                     parts = [p.get("text", "") for p in content if isinstance(p, dict)]
                     asst_text = "".join(parts)
                     if asst_text:
                         asst_idx = idx
+                        asst_msg = m
                         break
 
         if asst_text and asst_idx is not None:
             user_text = ""
+            user_msg = None
             for idx in range(asst_idx - 1, -1, -1):
                 m = msgs[idx]
                 if isinstance(m, dict) and m.get("role") == "user" and m.get("content"):
                     content = m.get("content")
                     if isinstance(content, str):
                         user_text = content
+                        user_msg = m
                         break
                     elif isinstance(content, list):
                         parts = [p.get("text", "") for p in content if isinstance(p, dict)]
                         user_text = "".join(parts)
                         if user_text:
+                            user_msg = m
                             break
+
+            # Format User header with timestamp if available
+            user_time = (user_msg or {}).get("timestamp")
+            user_header = f"### 👋 User · {user_time}" if user_time else "### 👋 User"
+
+            # Format Assistant header with timestamp if available
+            asst_time = (asst_msg or {}).get("timestamp")
+            asst_header = f"### 🪄 Assistant · {asst_time}" if asst_time else "### 🪄 Assistant"
+
+            # Format Assistant metadata footer (Provider / Model and Token Usage)
+            provider = (asst_msg or {}).get("provider")
+            model = (asst_msg or {}).get("model")
+            usage = (asst_msg or {}).get("usage")
+
+            footer_lines = []
+            if provider and model:
+                footer_lines.append(f"- **Provider / Model:** {provider} / {model}")
+            elif model:
+                footer_lines.append(f"- **Provider / Model:** {model}")
+            elif provider:
+                footer_lines.append(f"- **Provider / Model:** {provider}")
+
+            if isinstance(usage, dict):
+                in_tok = usage.get("prompt_tokens", usage.get("input_tokens"))
+                out_tok = usage.get("completion_tokens", usage.get("output_tokens"))
+                tot_tok = usage.get("total_tokens")
+                if in_tok is not None and out_tok is not None:
+                    if tot_tok is None:
+                        tot_tok = in_tok + out_tok
+                    footer_lines.append(f"- **流量:** 輸入 {in_tok} tokens · 輸出 {out_tok} tokens · 總量 {tot_tok} tokens")
+                elif tot_tok is not None:
+                    footer_lines.append(f"- **流量:** 總量 {tot_tok} tokens")
+
+            asst_body = asst_text.strip()
+            if footer_lines:
+                asst_body = f"{asst_body}\n\n" + "\n".join(footer_lines)
 
             if user_text.strip():
                 quoted_user = "\n".join(f"> {line}" for line in user_text.strip().splitlines())
-                text = f"### 👤 User\n\n{quoted_user}\n\n---\n\n### 🤖 Assistant\n\n{asst_text.strip()}"
+                text = f"{user_header}\n\n{quoted_user}\n\n---\n\n{asst_header}\n\n{asst_body}"
             else:
-                text = asst_text
+                text = f"{asst_header}\n\n{asst_body}"
 
     if not text.strip():
         print("[md] 沒有可渲染的內容（TIB 為空且尚無 AI 回應記錄）。")
