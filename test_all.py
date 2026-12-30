@@ -3445,6 +3445,60 @@ class TestSessionStoreAndSync(unittest.TestCase):
         self.assertEqual(len(res["sessions"]), 1)
         self.assertEqual(res["sessions"][0]["session_id"], "sess_direct_12345678")
 
+    def test_ai_session_title_updates_only_active_local_session(self):
+        import ai
+        from diagnostic_log import DiagnosticLog
+        original_diagnostic_db_path = ai._diagnostic_db_path
+
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "diag.sqlite3"
+            from diagnostic_log import DiagnosticLog
+            logger = DiagnosticLog(db_path, environment="windows" if os.name == "nt" else "wsl")
+            vm.host["diagnostic_log"] = logger
+            import ai
+            ai._diagnostic_db_path = lambda _vm=None: db_path
+            runtime_id = logger.start_runtime(runtime_version="test")
+            vm.host["diagnostic_runtime_id"] = runtime_id
+            prompt_id = logger.store_content("prompt", "original prompt")
+            turn_id = logger.start_turn(runtime_id, prompt_content_id=prompt_id)
+            logger.finish_turn(turn_id, output_text="answer", output_status="complete", status="completed")
+            sid = "local_test_title_1234"
+            logger.connection.execute(
+                "UPDATE turns SET remote_session_id = ? WHERE turn_id = ?", (sid, turn_id)
+            )
+            logger.connection.commit()
+            vm.host["ai_local_session_id"] = sid
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                vm.dictate("ai-session-title word md title test")
+            self.assertEqual(logger.get_local_session_description(sid), "word md title test")
+            self.assertEqual(ai.get_local_session_details(sid, vm=vm)["description"], "word md title test")
+            self.assertEqual(vm.dstack, [])
+
+            with self.assertRaises(KernelError):
+                vm.dictate("ai-session-title    ")
+            self.assertEqual(logger.get_local_session_description(sid), "word md title test")
+            self.assertEqual(vm.dstack, [])
+
+            vm.host["ai_active_session_id"] = "sess_remote_test"
+            with self.assertRaises(KernelError):
+                vm.dictate("ai-session-title should not apply")
+            self.assertEqual(logger.get_local_session_description(sid), "word md title test")
+            self.assertEqual(vm.dstack, [])
+
+            logger.close()
+            vm.host.pop("diagnostic_log", None)
+            ai._diagnostic_db_path = original_diagnostic_db_path
+
+    def test_ai_session_title_requires_active_local_session(self):
+        vm = VM({"headless": True, "__file__dir__": str(HERE)})
+        vm.dictate((HERE / "init.f").read_text(encoding="utf-8"))
+        with self.assertRaises(KernelError):
+            vm.dictate("ai-session-title title without local session")
+        self.assertEqual(vm.dstack, [])
+
     def test_ai_status_and_ai_use_lifecycle(self):
         """Test ai-status displays local in-memory session, remote session, and none correctly."""
         import ai

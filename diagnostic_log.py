@@ -588,6 +588,43 @@ class DiagnosticLog:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def set_local_session_description(self, session_id: str, description: str) -> str:
+        """Set the description for an existing local Stateless session."""
+        if not isinstance(session_id, str) or not session_id.startswith("local_"):
+            raise ValueError("session_id must identify a local_* session")
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError("description must be a non-empty string")
+        description = description.strip()
+        now = _now()
+        with self._write_transaction():
+            row = self.connection.execute(
+                "SELECT 1 FROM turns WHERE remote_session_id = ? LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"No local session found for {session_id!r}")
+            details = self.connection.execute(
+                """SELECT MIN(started_at) AS created_at,
+                          MAX(COALESCE(ended_at, started_at)) AS last_active_at,
+                          COUNT(*) AS turn_count
+                   FROM turns WHERE remote_session_id = ?""",
+                (session_id,),
+            ).fetchone()
+            self.connection.execute(
+                """INSERT INTO local_sessions
+                       (session_id, description, created_at, last_active_at, turn_count, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(session_id) DO UPDATE SET
+                       description = excluded.description,
+                       created_at = excluded.created_at,
+                       last_active_at = excluded.last_active_at,
+                       turn_count = excluded.turn_count,
+                       updated_at = excluded.updated_at""",
+                (session_id, description, details["created_at"], details["last_active_at"],
+                 int(details["turn_count"] or 0), now),
+            )
+        return description
+
     def get_local_session_description(self, session_id: str) -> str:
         row = self.connection.execute(
             "SELECT description FROM local_sessions WHERE session_id = ?",

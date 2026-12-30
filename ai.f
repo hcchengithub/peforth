@@ -935,6 +935,31 @@ code (ai-status)
     (ai-status)
     ; last :: safe=True
 
+code ai-session-title
+    import ai
+
+    title = vm.input.rest().strip()
+    if not title:
+        raise KernelError("Usage: ai-session-title <title> (title must not be empty)")
+    if vm.host.get("ai_active_session_id"):
+        raise KernelError("ai-session-title only supports the active local session; remote Stateful session detected")
+    if vm.host.get("ai_mounted_session_source"):
+        raise KernelError("ai-session-title cannot rename a mounted read-only session")
+    session_id = vm.host.get("ai_local_session_id")
+    if not session_id:
+        raise KernelError("ai-session-title: no active local session")
+    if not isinstance(session_id, str) or not session_id.startswith("local_"):
+        raise KernelError("ai-session-title only supports an active local_* session")
+    try:
+        saved = ai.set_local_session_description(session_id, title, vm=vm)
+    except (RuntimeError, ValueError) as exc:
+        raise KernelError(f"ai-session-title: {exc}") from exc
+    print(f"Local session title updated: {saved}")
+    end-code
+    last :: safe=True
+    // ( <title> -- ) Set the title of the active local Stateless session.
+
+
 code (ai-use)
     import ai
     import urllib.parse

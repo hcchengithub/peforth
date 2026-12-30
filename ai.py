@@ -3308,6 +3308,21 @@ def _open_diagnostic_log_for_local_sessions(vm=None):
     return DiagnosticLog(db_path, environment=env), True
 
 
+def set_local_session_description(session_id: str, description: str, *, vm=None) -> str:
+    """Set and persist the description for an existing local Stateless session."""
+    logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
+    if logger is None:
+        raise RuntimeError("No diagnostic logging database found.")
+    try:
+        result = logger.set_local_session_description(session_id, description)
+    finally:
+        if should_close:
+            logger.close()
+    if vm is not None and hasattr(vm, "host"):
+        vm.host.pop("ai_local_session_rows", None)
+    return result
+
+
 def list_local_diagnostic_sessions(vm=None, *, limit: int | None = None) -> list[dict]:
     """List local_* stateless sessions from ai-diagnostics.sqlite3 and cache descriptions."""
     logger, should_close = _open_diagnostic_log_for_local_sessions(vm)
