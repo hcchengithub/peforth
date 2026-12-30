@@ -1307,17 +1307,35 @@ code ai-backup
 
 code snip<
     import ai
-    result = ai.snip_ai_context(vm)
+    result = ai.snip_ai_context(vm, head=False)
     roles = ", ".join(result["removed_roles"])
     extra = "; incomplete tool exchange preserved as-is" if result.get("incomplete_tool_exchange") else ""
-    print(f"[snip<] Moved {result['removed_item_count']} message(s) to this session's snip list ({roles}); buffer={result['snip_buffer_count']}{extra}. Diagnostics records were not changed.")
+    print(f"[snip<] Moved {result['removed_item_count']} message(s) to this session's snip list tail ({roles}); buffer={result['snip_buffer_count']}{extra}. Diagnostics records were not changed.")
     vm.dictate("reprint")
     end-code
     last :: safe=True
-    // ( -- ) Move the last logical chat group from local Stateless memory onto this session's snip list, then reprint.
+    last :: session_mutator=True
+    // ( -- ) Move the last logical chat group from local Stateless memory onto this session's snip list tail (Push), then reprint.
     /// Stores the complete message group in memory, including any tool calls/results; diagnostics DB is not modified.
     /// Buffer is keyed by local session ID; changing sessions keeps each session's groups separate.
     /// Refuses Stateful and mounted read-only contexts, and is guarded while an AI task is paused.
+    /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
+
+code >snip
+    import ai
+    result = ai.snip_ai_context(vm, head=True)
+    roles = ", ".join(result["removed_roles"])
+    extra = "; incomplete tool exchange preserved as-is" if result.get("incomplete_tool_exchange") else ""
+    print(f"[>snip] Moved {result['removed_item_count']} message(s) to this session's snip list head ({roles}); buffer={result['snip_buffer_count']}{extra}. Diagnostics records were not changed.")
+    vm.dictate("reprint")
+    end-code
+    last :: safe=True
+    last :: session_mutator=True
+    // ( -- ) Move the last logical chat group from local Stateless memory onto this session's snip list head (Unshift), then reprint.
+    /// Stores the complete message group in memory, including any tool calls/results; diagnostics DB is not modified.
+    /// Buffer is keyed by local session ID; changing sessions keeps each session's groups separate.
+    /// Refuses Stateful and mounted read-only contexts, and is guarded while an AI task is paused.
+    /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
 
 code <snip
     import ai
@@ -1329,7 +1347,8 @@ code <snip
     vm.dictate("reprint")
     end-code
     last :: safe=True
-    // ( -- ) Restore the earliest snipped logical chat group (FIFO), then reprint.
+    last :: session_mutator=True
+    // ( -- ) Restore the earliest snipped logical chat group from the snip list head (FIFO / Shift), then reprint.
     /// Restores full messages, including tool calls/results; diagnostics DB is not modified.
     /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
 
@@ -1343,7 +1362,8 @@ code snip>
     vm.dictate("reprint")
     end-code
     last :: safe=True
-    // ( -- ) Restore the most recently snipped logical chat group (LIFO), then reprint.
+    last :: session_mutator=True
+    // ( -- ) Restore the most recently snipped logical chat group from the snip list tail (LIFO / Pop), then reprint.
     /// [session_mutator=True] Mutates mainstream AI session state; guarded while an AI task is paused.
 
 : snip // ( -- ) Alias for snip<; then print the remaining conversation.
@@ -1353,11 +1373,11 @@ code snip>
     /// Compatibility alias for snip<; reprints after mutating local Stateless memory.
     /// [session_mutator=True] Guarded while an AI task is paused.
 
-: unsnip // ( -- ) Alias for <snip; restore the earliest snipped group and reprint.
-    <snip ;
+: unsnip // ( -- ) Alias for snip>; restore the most recently snipped group (LIFO) and reprint.
+    snip> ;
     last :: safe=True
     last :: session_mutator=True
-    /// FIFO restore alias; reprints the updated context after restoring from the in-memory snip list.
+    /// LIFO restore alias (alias for snip>); reprints the updated context after restoring from the in-memory snip list.
     /// [session_mutator=True] Guarded while an AI task is paused.
 
 : reprint // ( -- ) Clear the visible terminal area and reprint the distilled current AI context.

@@ -2360,7 +2360,7 @@ class TestSecurityTaskApproval(unittest.TestCase):
         from projectk import KernelError
 
         expected_mutators = {
-            "snip", "unsnip", "answer", "(ai-use)", "ai-use",
+            "snip", "unsnip", "snip<", ">snip", "<snip", "snip>", "answer", "(ai-use)", "ai-use",
             "(ai-fork)", "ai-fork", "ai-new", "ai-promote", "(ai-cleanup)",
         }
         tagged = {
@@ -2381,6 +2381,11 @@ class TestSecurityTaskApproval(unittest.TestCase):
 
         for cmd in (
             "snip",
+            "unsnip",
+            "snip<",
+            ">snip",
+            "<snip",
+            "snip>",
             "answer",
             "ai-new",
             "ai-use local_deadbeef",
@@ -7484,18 +7489,66 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.vm.dictate("snip<")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.vm.dictate("snip")  # legacy alias
+            self.vm.dictate("snip")  # legacy alias for snip<
         self.assertEqual(self.vm.host["ai_messages"], original[:1] + tool_group)
         self.assertEqual(len(self.vm.host["ai_snip_buffers"]["local_test_snip"]), 2)
 
-        self.vm.dictate("unsnip")  # FIFO alias restores first-snip group
-        self.assertEqual(self.vm.host["ai_messages"], [original[0]] + tool_group + [second_group[1]])
-        self.assertEqual(self.vm.host["ai_messages"][2]["tool_calls"], tool_group[1]["tool_calls"])
+        # unsnip is alias for snip> (LIFO restore / Undo); it restores the most recently snipped group (question 2)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.vm.dictate("snip>")  # LIFO restores the remaining group
+            self.vm.dictate("unsnip")
+        self.assertEqual(self.vm.host["ai_messages"], [original[0]] + tool_group + [second_group[0]])
+
+        # <snip (FIFO / Shift) restores from the head (the first snipped group: answer 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("<snip")
         restored = self.vm.host["ai_messages"]
-        self.assertEqual([m.get("content") for m in restored], ["system", "question 1", None, "tool result", "answer 1", "answer 2", "question 2"])
+        # Perfectly restored in correct logical sequence: question 2 followed by answer 2!
+        self.assertEqual([m.get("content") for m in restored], ["system", "question 1", None, "tool result", "answer 1", "question 2", "answer 2"])
         self.assertEqual(self.vm.host["ai_snip_buffers"]["local_test_snip"], [])
+
+    def test_gt_snip_inserts_at_buffer_head_and_deque_symmetry(self):
+        import copy
+        self.vm.host["ai_local_session_id"] = "local_deque_test"
+        msgs = [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": "msgA"},
+            {"role": "user", "content": "msgB"},
+            {"role": "user", "content": "msgC"},
+        ]
+        self.vm.host["ai_messages"] = copy.deepcopy(msgs)
+        # snip< pushes msgC to buffer tail -> buffer: [msgC]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip<")
+        buf = self.vm.host["ai_snip_buffers"]["local_deque_test"]
+        self.assertEqual([item[0]["content"] for item in buf], ["msgC"])
+
+        # >snip unshifts msgB to buffer head -> buffer: [msgB, msgC]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate(">snip")
+        self.assertEqual([item[0]["content"] for item in buf], ["msgB", "msgC"])
+
+        # snip< pushes msgA to buffer tail -> buffer: [msgB, msgC, msgA]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip<")
+        self.assertEqual([item[0]["content"] for item in buf], ["msgB", "msgC", "msgA"])
+
+        # <snip shifts from buffer head -> restores msgB
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("<snip")
+        self.assertEqual(self.vm.host["ai_messages"][-1]["content"], "msgB")
+        self.assertEqual([item[0]["content"] for item in buf], ["msgC", "msgA"])
+
+        # unsnip / snip> pops from buffer tail -> restores msgA
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("unsnip")
+        self.assertEqual(self.vm.host["ai_messages"][-1]["content"], "msgA")
+        self.assertEqual([item[0]["content"] for item in buf], ["msgC"])
+
+        # snip> pops remaining item -> restores msgC
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.vm.dictate("snip>")
+        self.assertEqual(self.vm.host["ai_messages"][-1]["content"], "msgC")
+        self.assertEqual(buf, [])
 
     def test_snip_buffer_is_session_scoped_and_empty_unsnip_is_noop(self):
         self.vm.host["ai_local_session_id"] = "local_A"

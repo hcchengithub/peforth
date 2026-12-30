@@ -4496,8 +4496,8 @@ def _last_unanswered_user_message(vm):
     return len(messages) - 1, text
 
 
-def snip_ai_context(vm):
-    """Move one logical tail item/answer group from local history into its session's memory buffer."""
+def snip_ai_context(vm, *, head=False):
+    """Move one logical tail item/answer group from local history into its session's memory buffer (tail or head)."""
     if vm.host.get("ai_active_session_id"):
         raise RuntimeError("snip: remote Stateful history cannot be edited locally; create a local fork before snipping.")
     if vm.host.get("ai_mounted_session_source"):
@@ -4554,13 +4554,17 @@ def snip_ai_context(vm):
 
     removed_items = messages[start:]
     removed_roles = [m.get("role", "unknown") if isinstance(m, dict) else "unknown" for m in removed_items]
-    buffer.append(removed_items)
+    if head:
+        buffer.insert(0, removed_items)
+    else:
+        buffer.append(removed_items)
     del messages[start:]
     _log_event(vm, "ai_context_snipped", payload={
         "removed_item_count": len(removed_roles),
         "removed_roles": removed_roles,
         "remaining_item_count": len(messages),
         "incomplete_tool_exchange": incomplete_tool_exchange,
+        "target": "head" if head else "tail",
         "storage": "in_memory_only",
     })
     return {
@@ -4569,6 +4573,7 @@ def snip_ai_context(vm):
         "remaining_item_count": len(messages),
         "incomplete_tool_exchange": incomplete_tool_exchange,
         "snip_buffer_count": len(buffer),
+        "target": "head" if head else "tail",
     }
 
 
