@@ -7467,8 +7467,20 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
                 self.assertIn("> What is 1+1?\n> Line 2", output)
                 self.assertIn("### 🪄 Assistant · 2026-12-30 10:15:05", output)
                 self.assertIn("The answer is 2.", output)
-                self.assertIn("- **Provider / Model:** OpenAI / GPT-4.1", output)
-                self.assertIn("- **流量:** 輸入 42 tokens · 輸出 27 tokens · 總量 69 tokens", output)
+                self.assertIn("- **Provider / Model:** `OpenAI / GPT-4.1`", output)
+                self.assertIn("- **流量:** `輸入 42 tokens · 輸出 27 tokens · 總量 69 tokens`", output)
+
+                # Token counts use comma grouping for readability when they reach thousands.
+                self.vm.host["ai_messages"][-1]["usage"] = {
+                    "prompt_tokens": 12345,
+                    "completion_tokens": 67890,
+                    "total_tokens": 80235,
+                }
+                Task(self.vm, self.vm.evaluate("md")).resume()
+                self.assertIn(
+                    "- **流量:** `輸入 12,345 tokens · 輸出 67,890 tokens · 總量 80,235 tokens`",
+                    rendered[-1],
+                )
             finally:
                 self.vm.words["(md)"] = orig_parent_md
                 if old_msgs is not None:

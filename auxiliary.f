@@ -1220,11 +1220,11 @@ code md
 
             footer_lines = []
             if provider and model:
-                footer_lines.append(f"- **Provider / Model:** {provider} / {model}")
+                footer_lines.append(f"- **Provider / Model:** `{provider} / {model}`")
             elif model:
-                footer_lines.append(f"- **Provider / Model:** {model}")
+                footer_lines.append(f"- **Provider / Model:** `{model}`")
             elif provider:
-                footer_lines.append(f"- **Provider / Model:** {provider}")
+                footer_lines.append(f"- **Provider / Model:** `{provider}`")
 
             if isinstance(usage, dict):
                 in_tok = usage.get("prompt_tokens", usage.get("input_tokens"))
@@ -1233,9 +1233,11 @@ code md
                 if in_tok is not None and out_tok is not None:
                     if tot_tok is None:
                         tot_tok = in_tok + out_tok
-                    footer_lines.append(f"- **流量:** 輸入 {in_tok} tokens · 輸出 {out_tok} tokens · 總量 {tot_tok} tokens")
+                    footer_lines.append(
+                        f"- **流量:** `輸入 {int(in_tok):,} tokens · 輸出 {int(out_tok):,} tokens · 總量 {int(tot_tok):,} tokens`"
+                    )
                 elif tot_tok is not None:
-                    footer_lines.append(f"- **流量:** 總量 {tot_tok} tokens")
+                    footer_lines.append(f"- **流量:** `總量 {int(tot_tok):,} tokens`")
 
             asst_body = asst_text.strip()
             if footer_lines:
