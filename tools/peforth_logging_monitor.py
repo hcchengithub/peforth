@@ -250,6 +250,7 @@ def _start_message_box(issue: dict):
     command = [
         sys.executable, str(Path(__file__).resolve()), "--notify", "--wait",
         "--title", issue["title"], "--message", issue["message"],
+        "--session-id", str(issue.get("session_id") or ""),
     ]
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
                "stderr": subprocess.DEVNULL, "close_fds": True}
@@ -258,26 +259,72 @@ def _start_message_box(issue: dict):
     return subprocess.Popen(command, **options)
 
 
-def _show_message_box(title: str, message: str) -> None:
+def _show_message_box(title: str, message: str, session_id: str = "") -> None:
+    # Ensure Windows CRLF for Windows Forms TextBox
+    crlf_msg = message.replace("\r\n", "\n").replace("\n", "\r\n")
+    clip_text = crlf_msg
+    t_b64 = base64.b64encode(title.encode("utf-8")).decode("ascii")
+    m_b64 = base64.b64encode(crlf_msg.encode("utf-8")).decode("ascii")
+    c_b64 = base64.b64encode(clip_text.encode("utf-8")).decode("ascii")
+
+    ps_cmd = "powershell.exe" if (os.name == "nt" or sys.platform.startswith("linux")) else None
+    if ps_cmd:
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "Add-Type -AssemblyName System.Drawing; "
+            "[System.Windows.Forms.Application]::EnableVisualStyles(); "
+            f"$title = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{t_b64}')); "
+            f"$msg = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{m_b64}')); "
+            f"$clip = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{c_b64}')); "
+            "$form = New-Object System.Windows.Forms.Form; "
+            "$form.Text = $title; "
+            "$form.Size = New-Object System.Drawing.Size(560, 420); "
+            "$form.StartPosition = 'CenterScreen'; "
+            "$form.TopMost = $true; "
+            "$form.FormBorderStyle = 'FixedDialog'; "
+            "$form.MaximizeBox = $false; "
+            "$form.MinimizeBox = $false; "
+            "$tb = New-Object System.Windows.Forms.TextBox; "
+            "$tb.Multiline = $true; "
+            "$tb.ReadOnly = $true; "
+            "$tb.ScrollBars = 'Vertical'; "
+            "$tb.Font = New-Object System.Drawing.Font('Consolas', 9.5); "
+            "$tb.Location = New-Object System.Drawing.Point(16, 16); "
+            "$tb.Size = New-Object System.Drawing.Size(512, 300); "
+            "$tb.Text = $msg; "
+            "$btnClip = New-Object System.Windows.Forms.Button; "
+            "$btnClip.Text = 'Clip'; "
+            "$btnClip.Location = New-Object System.Drawing.Point(310, 330); "
+            "$btnClip.Size = New-Object System.Drawing.Size(100, 34); "
+            "$btnClip.Font = New-Object System.Drawing.Font('Segoe UI', 9.5); "
+            "$btnClip.Add_Click({ $textToCopy = if ($tb.SelectionLength -gt 0) { $tb.SelectedText } else { $msg }; [System.Windows.Forms.Clipboard]::SetText($textToCopy); $form.Close() }); "
+            "$btnClose = New-Object System.Windows.Forms.Button; "
+            "$btnClose.Text = 'Close'; "
+            "$btnClose.Location = New-Object System.Drawing.Point(428, 330); "
+            "$btnClose.Size = New-Object System.Drawing.Size(100, 34); "
+            "$btnClose.Font = New-Object System.Drawing.Font('Segoe UI', 9.5); "
+            "$btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK; "
+            "$btnClose.Add_Click({ $form.Close() }); "
+            "$form.Controls.Add($tb); "
+            "$form.Controls.Add($btnClip); "
+            "$form.Controls.Add($btnClose); "
+            "$form.CancelButton = $btnClose; "
+            "$form.ShowDialog() | Out-Null"
+        )
+        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+        try:
+            subprocess.run(
+                [ps_cmd, "-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden",
+                 "-EncodedCommand", encoded],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return
+        except Exception:
+            pass
+
     if os.name == "nt":
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, message, title, 0x30)
-        return
-    if sys.platform.startswith("linux"):
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$null = [System.Windows.Forms.MessageBox]::Show(" +
-            "'" + message.replace("'", "''") + "', " +
-            "'" + title.replace("'", "''") + "', " +
-            "[System.Windows.Forms.MessageBoxButtons]::OK, " +
-            "[System.Windows.Forms.MessageBoxIcon]::Warning)"
-        )
-        encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-        subprocess.run(
-            ["powershell.exe", "-NoProfile", "-STA", "-WindowStyle", "Hidden",
-             "-EncodedCommand", encoded],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
         return
     raise OSError("Windows Message Box notifications require Windows or WSL")
 
@@ -356,6 +403,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--wait", action="store_true", help=argparse.SUPPRESS)
     result.add_argument("--title", default="peforth Watchdog", help=argparse.SUPPRESS)
     result.add_argument("--message", default="", help=argparse.SUPPRESS)
+    result.add_argument("--session-id", default="", help=argparse.SUPPRESS)
     return result
 
 
@@ -379,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.notify:
             if not args.wait:
                 raise ValueError("--notify requires --wait")
-            _show_message_box(args.title, args.message)
+            _show_message_box(args.title, args.message, session_id=args.session_id)
             return 0
         if args.runtime_map:
             connection = connect_readonly(args.database)

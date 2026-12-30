@@ -2655,6 +2655,70 @@ class TestDiagnosticLoggingAndMonitoring(unittest.TestCase):
             logger.finish_runtime(rid)
             logger.close()
 
+    def test_peforth_watchdog_stalled_turn_and_orphan_backlog(self):
+        import datetime
+        from diagnostic_log import DiagnosticLog
+        from tools.peforth_watchdog import Watchdog, ReminderManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "watchdog.sqlite3"
+            env = "windows" if os.name == "nt" else "wsl"
+            logger = DiagnosticLog(db_path, environment=env)
+            rid = logger.start_runtime(runtime_version="2.1.0")
+
+            # Insert local_sessions title
+            conn_rw = sqlite3.connect(str(db_path))
+            conn_rw.execute(
+                "INSERT INTO local_sessions (session_id, description, created_at, last_active_at, updated_at, turn_count) "
+                "VALUES ('local_stalled_1', 'Fix Watchdog Stalling', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z', 1)"
+            )
+            conn_rw.commit()
+            conn_rw.close()
+
+            # Start active turn
+            cid = logger.store_content("prompt", "Analyze stalled task")
+            tid = logger.start_turn(rid, prompt_content_id=cid, remote_session_id="local_stalled_1")
+            logger.append_event(rid, tid, "ai_turn_started", session_id="local_stalled_1")
+
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            watchdog = Watchdog(conn, orphan_lookback_hours=0)
+            watchdog.initialize()
+            watchdog.poll()
+
+            # Stalled > 5 mins
+            future = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=6)
+            issues = watchdog.current_issues(now=future)
+            self.assertEqual(len(issues), 1)
+            issue = list(issues.values())[0]
+            self.assertEqual(issue["session_id"], "local_stalled_1")
+            self.assertEqual(issue["session_title"], "Fix Watchdog Stalling")
+            self.assertIn("AI progress stalled", issue["message"])
+            self.assertIn("local_stalled_1", issue["message"])
+
+            # Test ReminderManager orphan backlog purging
+            called = []
+            class DummyChild:
+                def poll(self): return 0
+                @property
+                def returncode(self): return 0
+
+            rm = ReminderManager(lambda iss: (called.append(iss["key"]), DummyChild())[1])
+            orphan_issues = {
+                "orphan:r1": {"kind": "orphan", "key": "orphan:r1", "title": "T1", "message": "M1"},
+                "orphan:r2": {"kind": "orphan", "key": "orphan:r2", "title": "T2", "message": "M2"},
+            }
+            rm.update(orphan_issues)
+            self.assertEqual(called, ["orphan:r1"])
+            # Reaping r1 should purge r2 from orphan backlog
+            rm.update(orphan_issues)
+            self.assertEqual(len(rm.states), 0)
+            self.assertIn("orphan:r1", rm.dismissed_orphans)
+            self.assertIn("orphan:r2", rm.dismissed_orphans)
+
+            conn.close()
+            logger.finish_runtime(rid)
+            logger.close()
+
 
 
 class TestForthSelfTestExecution(unittest.TestCase):

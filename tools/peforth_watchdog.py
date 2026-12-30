@@ -146,6 +146,20 @@ def process_matches_runtime(runtime: dict) -> bool | None:
     return created <= started.timestamp() + 0.1
 
 
+def _lookup_session_title(connection, session_id: str | None) -> str:
+    if not session_id:
+        return ""
+    try:
+        row = connection.execute(
+            "SELECT description FROM local_sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if row and row[0]:
+            return str(row[0]).strip()
+    except Exception:
+        pass
+    return ""
+
+
 class Watchdog:
     """Maintain only current candidate state while consuming events by ID."""
 
@@ -335,11 +349,15 @@ class Watchdog:
             return
         open_turn = next((turn for turn in self.turns.values()
                           if turn.get("runtime_id") == runtime_id), None)
+        if open_turn is None:
+            # Clean exit without an active AI turn is not an orphaned AI issue.
+            return
         key = f"orphan:{runtime_id}"
         self.orphans[key] = {
             "key": key, "kind": "orphan", "runtime_id": runtime_id,
-            "turn_id": open_turn.get("turn_id") if open_turn else None,
-            "prompt_text": open_turn.get("prompt_text") if open_turn else "",
+            "turn_id": open_turn.get("turn_id"),
+            "prompt_text": open_turn.get("prompt_text") or "",
+            "session_id": open_turn.get("remote_session_id") or "",
             "last_activity_at": last_activity,
             "age_seconds": max(0.0, (now - last_activity).total_seconds()),
             "historical": historical,
@@ -413,37 +431,68 @@ class Watchdog:
             key = f"no-progress:{turn_id}"
             prompt = collapsed_preview(turn.get("prompt_text"))
             heartbeat = collapsed_preview(turn.get("last_heartbeat"))
-            message = (
-                "No objective AI progress for 5 minutes\n"
-                f"Runtime: {short_id(turn.get('runtime_id'))} | Turn: {short_id(turn_id)}\n"
-                f"Prompt: {prompt}\n"
-                f"No progress: {_duration(age)}\n"
-                f"Last progress: {_display_time(last_progress)} ({turn.get('last_progress_type') or 'unknown'})\n"
-                f"Heartbeat: {heartbeat}"
-            )
+            session_id = turn.get("remote_session_id") or ""
+            session_title = _lookup_session_title(self.connection, session_id)
+            pid = runtime.get("process_id")
+            pid_str = f" (PID {pid})" if pid else ""
+
+            lines = ["[Watchdog Alert] AI progress stalled (> 5 minutes)", ""]
+            if session_id:
+                lines.append(f"Session ID   : {session_id}")
+            if session_title:
+                lines.append(f"Session Title: {session_title}")
+            lines.extend([
+                f"Turn ID      : {turn_id}",
+                f"Runtime      : {short_id(turn.get('runtime_id'))}{pid_str}",
+                f"User Prompt  : {prompt}",
+                f"Stalled For  : {_duration(age)}",
+                f"Last Progress: {_display_time(last_progress)} ({turn.get('last_progress_type') or 'unknown'})",
+            ])
+            if heartbeat:
+                lines.append(f"Heartbeat    : {heartbeat}")
+
+            message = "\n".join(lines)
             issues[key] = {
                 "key": key, "kind": "no-progress", "runtime_id": turn.get("runtime_id"),
                 "turn_id": turn_id, "prompt_text": prompt,
+                "session_id": session_id, "session_title": session_title,
                 "last_progress_at": last_progress,
                 "last_progress_type": turn.get("last_progress_type"),
                 "last_heartbeat": heartbeat, "age_seconds": age,
-                "title": "peforth Watchdog — no progress", "message": message,
+                "title": "peforth Watchdog - Stalled AI Progress", "message": message,
             }
         for issue in self.orphans.values():
             last_activity = issue["last_activity_at"]
             age = (now - last_activity).total_seconds()
-            message = (
-                "Runtime ended unexpectedly\n"
-                f"Runtime: {short_id(issue['runtime_id'])}\n"
-                f"Last activity: {_display_time(last_activity)} ({_duration(age)} ago)"
-            )
-            if issue.get("turn_id"):
-                message += (
-                    f"\nOpen turn: {short_id(issue['turn_id'])}"
-                    f"\nPrompt: {collapsed_preview(issue.get('prompt_text'))}"
-                )
-            issue.update({"title": "peforth Watchdog — orphaned runtime", "message": message,
-                          "age_seconds": age})
+            turn_id = issue.get("turn_id")
+            session_id = issue.get("session_id") or ""
+            session_title = _lookup_session_title(self.connection, session_id)
+            runtime = self._load_runtime(issue["runtime_id"]) if issue.get("runtime_id") else None
+            pid = runtime.get("process_id") if runtime else None
+            pid_str = f" (PID {pid})" if pid else ""
+
+            lines = ["[Watchdog Alert] Runtime terminated with open AI turn", ""]
+            if session_id:
+                lines.append(f"Session ID   : {session_id}")
+            if session_title:
+                lines.append(f"Session Title: {session_title}")
+            lines.extend([
+                f"Runtime      : {short_id(issue['runtime_id'])}{pid_str}",
+                f"Last Activity: {_display_time(last_activity)} ({_duration(age)} ago)",
+            ])
+            if turn_id:
+                lines.append(f"Open Turn    : {turn_id}")
+            if issue.get("prompt_text"):
+                lines.append(f"User Prompt  : {collapsed_preview(issue.get('prompt_text'))}")
+
+            message = "\n".join(lines)
+            issue.update({
+                "title": "peforth Watchdog - Orphaned Runtime",
+                "message": message,
+                "session_id": session_id,
+                "session_title": session_title,
+                "age_seconds": age,
+            })
         return issues
 
 
@@ -510,6 +559,12 @@ class ReminderManager:
             # An orphan cannot be repaired by waiting; acknowledge it once per monitor run.
             self.dismissed_orphans.add(key)
             self.states.pop(key, None)
+            # Purge any stale orphan backlog that accumulated while this alert was open.
+            for other_key in list(self.states):
+                other_state = self.states[other_key]
+                if other_state["issue"].get("kind") == "orphan":
+                    self.dismissed_orphans.add(other_key)
+                    self.states.pop(other_key, None)
         else:
             state["next_due"] = now + REMINDER_SECONDS
 
