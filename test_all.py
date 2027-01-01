@@ -7487,6 +7487,28 @@ class TestSnipAndAnswerCommands(unittest.TestCase):
                     self.vm.host["ai_messages"] = old_msgs
 
 
+    def test_repl_ctrl_g_editor_binding_contract(self):
+        """Ctrl+G uses an isolated timestamped draft file and only replaces the prompt buffer."""
+        source = (HERE / "repl.f").read_text(encoding="utf-8")
+        self.assertIn('@bindings.add("c-g", eager=True)', source)
+        self.assertIn('os.environ.get("PEFORTH_EDITOR") or os.environ.get("VISUAL") or os.environ.get("EDITOR")', source)
+        self.assertIn('elif os.name != "nt":', source)
+        self.assertIn('SEE_MASK_NOCLOSEPROCESS = 0x00000040', source)
+        self.assertIn('shell32.ShellExecuteExW(ctypes.byref(info))', source)
+        self.assertIn('kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)', source)
+        self.assertIn('while stable_checks < 3:', source)
+        self.assertIn('stat.st_mtime_ns', source)
+        self.assertIn('ai._runtime_config_path(vm) / "tmp"', source)
+        self.assertIn('f"editor-input-{stamp}.txt"', source)
+        self.assertIn('draft_path.open("x", encoding="utf-8", newline="")', source)
+        self.assertIn('buf.text = edited_text', source)
+        self.assertIn('buf.cursor_position = len(edited_text)', source)
+        handler = source.split('def _edit_input_in_external_editor(event):', 1)[1].split('            pt_session = PromptSession(', 1)[0]
+        self.assertIn('subprocess.run(editor_args, check=False)', handler)
+        self.assertNotIn('buf.validate_and_handle()', handler)
+        self.assertNotIn('vm.dictate(', handler)
+        self.assertIn('buf.text = edited_text', handler)
+
     def test_repl_tab_cycles_security_review_options(self):
         """When pending_security_review is set, Tab key callback should cycle through the 4 review options."""
         from unittest.mock import MagicMock

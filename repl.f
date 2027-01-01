@@ -232,6 +232,135 @@ code repl
                 if buf.text or code_buffer or vm.compiling:
                     event.app.exit(exception=KeyboardInterrupt)
 
+            @bindings.add("c-g", eager=True)
+            def _edit_input_in_external_editor(event):
+                """Edit the current draft externally and return it to the prompt buffer."""
+                import os
+                import shlex
+                import shutil
+                import subprocess
+                from pathlib import Path
+                from datetime import datetime
+
+                buf = event.current_buffer
+                original_text = buf.text
+                try:
+                    import ai
+                    tmp_dir = ai._runtime_config_path(vm) / "tmp"
+                except Exception as exc:
+                    print(f"\n[editor] Cannot locate peforth tmp directory: {exc}")
+                    return
+
+                editor_spec = (os.environ.get("PEFORTH_EDITOR") or os.environ.get("VISUAL") or os.environ.get("EDITOR") or "").strip()
+                editor_args = None
+                if editor_spec:
+                    try:
+                        editor_args = shlex.split(editor_spec, posix=(os.name != "nt"))
+                        if not editor_args:
+                            raise ValueError("editor command is empty")
+                        executable = editor_args[0]
+                        resolved = shutil.which(executable)
+                        if resolved:
+                            editor_args[0] = resolved
+                        elif not Path(os.path.expandvars(os.path.expanduser(executable))).is_file():
+                            raise FileNotFoundError(f"editor executable not found: {executable}")
+                        else:
+                            editor_args[0] = os.path.expandvars(os.path.expanduser(executable))
+                    except Exception as exc:
+                        print(f"\n[editor] Invalid editor setting: {exc}")
+                        return
+                elif os.name != "nt":
+                    print("\n[editor] No editor configured. Set PEFORTH_EDITOR (or VISUAL/EDITOR), then press Ctrl+G again.")
+                    return
+
+                try:
+                    tmp_dir.mkdir(parents=True, exist_ok=True)
+                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                    draft_path = tmp_dir / f"editor-input-{stamp}.txt"
+                    # Exclusive creation protects against timestamp collisions.
+                    with draft_path.open("x", encoding="utf-8", newline="") as draft:
+                        draft.write(original_text)
+                    if editor_args is None:
+                        # Use the Windows .txt association and wait on the launched process handle.
+                        import ctypes
+                        from ctypes import wintypes
+
+                        class SHELLEXECUTEINFOW(ctypes.Structure):
+                            _fields_ = [
+                                ("cbSize", wintypes.DWORD),
+                                ("fMask", ctypes.c_ulong),
+                                ("hwnd", wintypes.HWND),
+                                ("lpVerb", wintypes.LPCWSTR),
+                                ("lpFile", wintypes.LPCWSTR),
+                                ("lpParameters", wintypes.LPCWSTR),
+                                ("lpDirectory", wintypes.LPCWSTR),
+                                ("nShow", ctypes.c_int),
+                                ("hInstApp", wintypes.HINSTANCE),
+                                ("lpIDList", ctypes.c_void_p),
+                                ("lpClass", wintypes.LPCWSTR),
+                                ("hkeyClass", wintypes.HKEY),
+                                ("dwHotKey", wintypes.DWORD),
+                                ("hIconOrMonitor", wintypes.HANDLE),
+                                ("hProcess", wintypes.HANDLE),
+                            ]
+
+                        SEE_MASK_NOCLOSEPROCESS = 0x00000040
+                        SW_SHOWNORMAL = 1
+                        info = SHELLEXECUTEINFOW()
+                        info.cbSize = ctypes.sizeof(info)
+                        info.fMask = SEE_MASK_NOCLOSEPROCESS
+                        info.lpVerb = "open"
+                        info.lpFile = str(draft_path)
+                        info.nShow = SW_SHOWNORMAL
+                        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+                        shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+                        shell32.ShellExecuteExW.restype = wintypes.BOOL
+                        if not shell32.ShellExecuteExW(ctypes.byref(info)):
+                            raise ctypes.WinError(ctypes.get_last_error())
+                        if info.hProcess:
+                            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                            try:
+                                wait_result = kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+                                # If the shell handed the file to an already-running editor via DDE,
+                                # the returned shell/launcher handle may finish before the editor does.
+                                # In that case, wait until this exact draft file is saved before reading it.
+                                if wait_result != 0:
+                                    raise ctypes.WinError(ctypes.get_last_error())
+                            finally:
+                                kernel32.CloseHandle(info.hProcess)
+                        # ShellExecuteEx can return after forwarding the file to an existing GUI editor.
+                        # Wait for a stable file snapshot so Notepad++ DDE/reuse does not race read-back.
+                        import time
+                        previous = None
+                        stable_checks = 0
+                        while stable_checks < 3:
+                            stat = draft_path.stat()
+                            current = (stat.st_size, stat.st_mtime_ns)
+                            if current == previous:
+                                stable_checks += 1
+                            else:
+                                previous = current
+                                stable_checks = 0
+                            time.sleep(0.5)
+                        result = subprocess.CompletedProcess(["ShellExecuteExW", str(draft_path)], 0)
+                    else:
+                        editor_args.append(str(draft_path))
+                        with event.app.patch_stdout():
+                            result = subprocess.run(editor_args, check=False)
+                    if result.returncode != 0:
+                        print(f"\n[editor] Editor exited with status {result.returncode}; input was left unchanged.")
+                        return
+                    edited_text = draft_path.read_text(encoding="utf-8")
+                    # Do not submit: replace the active draft and put the cursor at its end.
+                    buf.text = edited_text
+                    buf.cursor_position = len(edited_text)
+                except FileExistsError:
+                    print("\n[editor] Timestamp filename collision; input was left unchanged. Try Ctrl+G again.")
+                except KeyboardInterrupt:
+                    print("\n[editor] Editing cancelled; input was left unchanged.")
+                except Exception as exc:
+                    print(f"\n[editor] Could not edit/read the draft: {exc}")
+
             @bindings.add("backspace", filter=has_completions, eager=True)
             def _backspace_completion(event):
                 buf = event.current_buffer
