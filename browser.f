@@ -64,8 +64,93 @@
                 future = asyncio.run_coroutine_threadsafe(coro, self.loop)
                 return future.result(timeout)
 
+            @staticmethod
+            def _find_running_persistent_cdp_port():
+                """Check if a persistent Stagehand Chromium instance is already running and responsive."""
+                import re
+                import urllib.request
+                try:
+                    import psutil
+                except ImportError:
+                    return None
+
+                for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+                    try:
+                        cmdline = proc.info.get("cmdline")
+                        if not cmdline:
+                            continue
+                        cmd_str = " ".join(cmdline)
+                        if "stagehand-browser" in cmd_str:
+                            m = re.search(r"--remote-debugging-port=(\d+)", cmd_str)
+                            if m:
+                                port = int(m.group(1))
+                                try:
+                                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1) as r:
+                                        if r.status == 200:
+                                            return port
+                                except Exception:
+                                    pass
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                        continue
+                return None
+
+            async def _reconnect_existing_persistent(self, port, allow_dummy_key=False):
+                """Reconnect Stagehand client to an already running Chromium instance via CDP."""
+                import stagehand
+
+                api_key = os.environ.get("OPENAI_API_KEY")
+                if not api_key and allow_dummy_key:
+                    api_key = "sk-selftest-unused"
+
+                self.browser = await stagehand.local_browser.connect(cdp_url=f"http://127.0.0.1:{port}")
+                self.client = await stagehand.Stagehand.create(
+                    browser=self.browser,
+                    model="openai/gpt-4o-mini",
+                    model_api_key=api_key,
+                )
+                pages = await self.client.browser.context.pages()
+                # Prefer user's active/non-blank web page if available
+                target_page = None
+                for p in pages:
+                    u = p.url if isinstance(p.url, str) else await p.url()
+                    if u and u not in ("about:blank", "chrome://glic/"):
+                        target_page = p
+                        break
+                self.page = target_page or (pages[0] if pages else await self.client.browser.context.new_page())
+
+            async def _ensure_active_session(self, allow_dummy_key=False):
+                """Verify active RPC connection; auto-reconnect if dropped after suspend/resume."""
+                if self.page is not None and self.browser and not self.browser.closed:
+                    try:
+                        # Lightweight health check
+                        await self.page.title()
+                        return
+                    except Exception as exc:
+                        if "RPC client is closed" not in str(exc) and "closed" not in str(exc).lower():
+                            raise
+
+                # Check if an existing persistent Chromium instance is alive to reconnect
+                port = self._find_running_persistent_cdp_port()
+                if port:
+                    try:
+                        await self._reconnect_existing_persistent(port, allow_dummy_key=allow_dummy_key)
+                        return
+                    except Exception:
+                        pass
+
             async def _open(self, url, persistent=False, headless=False, allow_dummy_key=False):
                 import stagehand
+
+                # If requested persistent browser, check if an existing instance is already alive
+                if persistent and (self.browser is None or self.browser.closed):
+                    existing_port = self._find_running_persistent_cdp_port()
+                    if existing_port:
+                        try:
+                            await self._reconnect_existing_persistent(existing_port, allow_dummy_key=allow_dummy_key)
+                        except Exception:
+                            self.browser = None
+                            self.client = None
+                            self.page = None
 
                 if self.browser is None or self.browser.closed:
                     kwargs = {"headless": bool(headless)}
@@ -90,20 +175,42 @@
                 title_val = await self.page.title()
                 return {"url": url_val, "title": title_val}
 
-            async def _get_page_info(self, max_chars=12000):
+            async def _get_page_info(self, max_chars=None):
+                await self._ensure_active_session()
                 if self.page is None or (self.browser and self.browser.closed):
                     raise RuntimeError("No active browser. Use browser-open first.")
-                url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
-                title_val = await self.page.title()
-                text = await self.page.locator("body").inner_text(timeout=10000)
-                return {"url": url_val, "title": title_val, "text": text[:max_chars]}
+                try:
+                    url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
+                    title_val = await self.page.title()
+                    text = await self.page.locator("body").inner_text(timeout=10000)
+                except Exception as exc:
+                    if "RPC client is closed" in str(exc) or "closed" in str(exc).lower():
+                        await self._ensure_active_session()
+                        url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
+                        title_val = await self.page.title()
+                        text = await self.page.locator("body").inner_text(timeout=10000)
+                    else:
+                        raise
+                if max_chars is not None:
+                    text = text[:max_chars]
+                return {"url": url_val, "title": title_val, "text": text}
 
             async def _extract(self, instruction):
+                await self._ensure_active_session()
                 if self.client is None or self.page is None or (self.browser and self.browser.closed):
                     raise RuntimeError("No active browser. Use browser-open first.")
-                res = await self.client.extract(instruction, page=self.page)
-                url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
-                title_val = await self.page.title()
+                try:
+                    res = await self.client.extract(instruction, page=self.page)
+                    url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
+                    title_val = await self.page.title()
+                except Exception as exc:
+                    if "RPC client is closed" in str(exc) or "closed" in str(exc).lower():
+                        await self._ensure_active_session()
+                        res = await self.client.extract(instruction, page=self.page)
+                        url_val = await self.page.url() if callable(getattr(self.page, "url", None)) else self.page.url
+                        title_val = await self.page.title()
+                    else:
+                        raise
                 return {"url": url_val, "title": title_val, "extraction": res}
 
             async def _close(self):
